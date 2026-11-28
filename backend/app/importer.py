@@ -1,0 +1,469 @@
+"""Format-agnostic import of CDR / IPDR / cell-tower files.
+
+Pipeline: read raw table -> detect header row -> map columns (operator profile
+or synonym auto-mapping, user can override) -> normalise each row -> validate ->
+store with original file row numbers -> produce a data-quality report.
+"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import os
+from collections import Counter
+from datetime import datetime
+
+from . import db, mapping, normalize as N
+from .services import classify
+
+MAX_LISTED = 25  # rows listed per warning / rejection reason
+
+
+# ---------------------------------------------------------------------------
+# Reading
+# ---------------------------------------------------------------------------
+def read_table(path: str, max_rows: int | None = None) -> list[list[str]]:
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".xlsx", ".xlsm"):
+        from openpyxl import load_workbook
+        wb = load_workbook(path, read_only=True, data_only=True)
+        ws = wb.worksheets[0]
+        rows = []
+        for r in ws.iter_rows(values_only=True):
+            rows.append([_cell_str(c) for c in r])
+            if max_rows and len(rows) >= max_rows:
+                break
+        wb.close()
+        return rows
+    if ext == ".xls":
+        import xlrd
+        book = xlrd.open_workbook(path)
+        sh = book.sheet_by_index(0)
+        rows = []
+        for i in range(sh.nrows):
+            row = []
+            for j, c in enumerate(sh.row(i)):
+                if c.ctype == xlrd.XL_CELL_DATE:
+                    row.append(N.fmt_ts(xlrd.xldate_as_datetime(c.value, book.datemode)))
+                else:
+                    row.append(_cell_str(c.value))
+            rows.append(row)
+            if max_rows and len(rows) >= max_rows:
+                break
+        return rows
+    # CSV / TXT / TSV - sniff delimiter and encoding
+    raw = open(path, "rb").read()
+    for enc in ("utf-8-sig", "utf-16", "cp1252", "latin-1"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    sample = text[:20000]
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;|\t")
+        delim = dialect.delimiter
+    except csv.Error:
+        delim = max([",", ";", "|", "\t"], key=lambda d: sample.count(d))
+    rows = []
+    for r in csv.reader(io.StringIO(text), delimiter=delim):
+        rows.append([c.strip() for c in r])
+        if max_rows and len(rows) >= max_rows:
+            break
+    return rows
+
+
+def _cell_str(c) -> str:
+    if c is None:
+        return ""
+    if isinstance(c, datetime):
+        return N.fmt_ts(c)
+    if isinstance(c, float) and c.is_integer():
+        return str(int(c))
+    return str(c).strip()
+
+
+def detect_header_row(rows: list[list[str]]) -> int:
+    best, best_score = 0, -1
+    for i, r in enumerate(rows[:30]):
+        sc = mapping.header_score(r)
+        if sc > best_score:
+            best, best_score = i, sc
+    return best
+
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Preview
+# ---------------------------------------------------------------------------
+def preview(path: str, kind: str | None = None, header_row: int | None = None) -> dict:
+    rows = read_table(path, max_rows=400)
+    if not rows:
+        raise ValueError("File is empty or unreadable")
+    hr = detect_header_row(rows) if header_row is None else header_row
+    headers = _dedupe_headers(rows[hr])
+    profile = mapping.match_profile(headers)
+    kind_guess = profile["kind"] if profile else mapping.guess_kind(headers)
+    kind = kind or kind_guess
+    if profile and profile["kind"] == kind:
+        mp = {h: f for h, f in profile["mapping"].items() if h in headers}
+    else:
+        profile = None
+        mp = mapping.auto_map(headers, kind)
+    sample = [dict(zip(headers, r)) for r in rows[hr + 1: hr + 11]]
+    return {
+        "kind": kind, "kind_guess": kind_guess, "header_row": hr, "headers": headers,
+        "profile": profile["name"] if profile else None, "mapping": mp,
+        "missing_required": mapping.missing_required(mp, kind),
+        "field_options": {k: mapping.field_options(k) for k in mapping.FIELDS_BY_KIND},
+        "sample": sample, "preamble": [r for r in rows[:hr] if any(r)],
+    }
+
+
+def _dedupe_headers(hs: list[str]) -> list[str]:
+    seen: Counter = Counter()
+    out = []
+    for i, h in enumerate(hs):
+        h = (h or "").strip() or f"Column {i + 1}"
+        seen[h] += 1
+        out.append(h if seen[h] == 1 else f"{h} ({seen[h]})")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Import
+# ---------------------------------------------------------------------------
+class Report:
+    def __init__(self):
+        self.rejected: dict[str, list[int]] = {}
+        self.warnings: dict[str, list[int]] = {}
+        self.warning_msgs: dict[str, str] = {}
+
+    def reject(self, reason: str, row: int):
+        self.rejected.setdefault(reason, []).append(row)
+
+    def warn(self, key: str, row: int, msg: str):
+        self.warnings.setdefault(key, []).append(row)
+        self.warning_msgs[key] = msg
+
+    def to_dict(self):
+        return {
+            "rejected": [{"reason": k, "count": len(v), "rows": v[:MAX_LISTED]} for k, v in self.rejected.items()],
+            "warnings": [{"type": k, "message": self.warning_msgs[k], "count": len(v), "rows": v[:MAX_LISTED]}
+                         for k, v in self.warnings.items()],
+        }
+
+
+def import_file(case_id: int, path: str, filename: str, kind: str, col_map: dict[str, str], header_row: int,
+                user_id: int | None, profile: str | None = None, target_override: str | None = None) -> dict:
+    missing = mapping.missing_required(col_map, kind)
+    if missing:
+        raise ValueError("Required field(s) not mapped: " + "; ".join(missing))
+    rows = read_table(path)
+    headers = _dedupe_headers(rows[header_row])
+    idx = {f: headers.index(h) for h, f in col_map.items() if f and h in headers}
+    data = rows[header_row + 1:]
+    sha = sha256_file(path)
+
+    dup = db.query_one("SELECT id, filename FROM files WHERE case_id=? AND sha256=?", (case_id, sha))
+    if dup:
+        raise ValueError(f"This exact file was already imported in this case as '{dup['filename']}' (SHA-256 match).")
+
+    file_id = db.execute(
+        "INSERT INTO files (case_id, filename, stored_path, kind, profile, mapping_json, header_row, sha256, uploaded_by) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (case_id, filename, path, kind, profile, json.dumps(col_map), header_row, sha, user_id),
+    )
+    rep = Report()
+    fn = {"cdr": _import_cdr, "ipdr": _import_ipdr, "tower": _import_towers}[kind]
+    try:
+        stats = fn(case_id, file_id, data, idx, header_row, rep, target_override)
+    except Exception:
+        db.execute("DELETE FROM files WHERE id=?", (file_id,))
+        raise
+
+    present = set(idx.keys())
+    missing_fields = [{"field": f, "label": mapping.FIELDS_BY_KIND[kind][f][0], "impact": msg}
+                      for f, msg in mapping.FIELD_IMPACT[kind].items() if f not in present]
+    if kind == "cdr" and "lat" in missing_fields and "cell_first" not in present:
+        pass
+    report = {
+        "file": filename, "kind": kind, "profile": profile or "Auto-detected mapping", "sha256": sha,
+        "header_row": header_row + 1, "mapping": col_map,
+        "rows_total": len([r for r in data if any(c.strip() for c in r)]),
+        "rows_imported": stats["imported"], "rows_rejected": sum(len(v) for v in rep.rejected.values()),
+        "missing_fields": missing_fields, **rep.to_dict(), **stats.get("extra", {}),
+    }
+    db.execute(
+        "UPDATE files SET rows_total=?, rows_imported=?, rows_rejected=?, report_json=?, target_number=? WHERE id=?",
+        (report["rows_total"], report["rows_imported"], report["rows_rejected"], json.dumps(report),
+         ",".join(stats.get("targets", [])) or None, file_id),
+    )
+    resolve_locations(case_id)
+    report["file_id"] = file_id
+    return report
+
+
+def _get(row, idx, field):
+    i = idx.get(field)
+    if i is None or i >= len(row):
+        return ""
+    return row[i]
+
+
+def _file_row(header_row: int, i: int) -> int:
+    """1-based row number as seen in a spreadsheet viewer."""
+    return header_row + 2 + i
+
+
+def _import_cdr(case_id, file_id, data, idx, header_row, rep: Report, target_override):
+    has_target = "target_number" in idx
+    has_cc = "calling_number" in idx and "called_number" in idx
+    override = N.norm_number(target_override)[0] if target_override else None
+
+    file_target = override
+    if not file_target and not has_target:
+        # infer the subscriber of this CDR: the number present in (almost) every row
+        cnt: Counter = Counter()
+        for r in data:
+            for f in ("calling_number", "called_number", "other_number"):
+                n, k = N.norm_number(_get(r, idx, f))
+                if k in ("mobile", "landline"):
+                    cnt[n] += 1
+        if cnt:
+            file_target = cnt.most_common(1)[0][0]
+        if not file_target:
+            raise ValueError("Could not determine the target (subscriber) number of this CDR. Map a target column "
+                             "or enter the target number manually.")
+
+    out, seen = [], {}
+    min_ts = max_ts = None
+    targets: Counter = Counter()
+    nonstd: Counter = Counter()
+    for i, r in enumerate(data):
+        if not any(c.strip() for c in r):
+            continue
+        rn = _file_row(header_row, i)
+        ts = N.parse_datetime(_get(r, idx, "datetime"), _get(r, idx, "date"), _get(r, idx, "time"))
+        if ts is None:
+            rep.reject("Missing or invalid date/time", rn)
+            continue
+        if "time" not in idx and "datetime" not in idx:
+            rep.warn("date_only", rn, "Only a date is available (no time) - time set to 00:00:00.")
+
+        raw_dir = _get(r, idx, "call_type")
+        direction = N.norm_direction(raw_dir)
+        service = N.norm_service(raw_dir, _get(r, idx, "service"))
+
+        if has_target and not override:
+            target, tk = N.norm_number(_get(r, idx, "target_number"))
+            other_raw = _get(r, idx, "other_number")
+            if not other_raw and has_cc:
+                c1, c2 = N.norm_number(_get(r, idx, "calling_number"))[0], N.norm_number(_get(r, idx, "called_number"))[0]
+                other_raw = c2 if c1 == target else c1
+            other, ok = N.norm_number(other_raw)
+        elif has_cc:
+            calling, ck = N.norm_number(_get(r, idx, "calling_number"))
+            called, dk = N.norm_number(_get(r, idx, "called_number"))
+            target = file_target
+            if direction == "OUT" or (direction is None and calling == target):
+                other, ok = called, dk
+                direction = direction or "OUT"
+            elif direction == "IN" or (direction is None and called == target):
+                other, ok = calling, ck
+                direction = direction or "IN"
+            else:
+                # neither column contains the target - take the non-target party
+                other, ok = (called, dk) if calling == target else (calling, ck)
+            if target not in (calling, called) and ck != "invalid" and dk != "invalid":
+                rep.warn("target_not_in_row", rn, "Row does not contain the target number in calling/called columns.")
+            if ck == "invalid" or dk == "invalid":
+                ok = "invalid"
+            tk = "mobile"
+        else:
+            target, tk = file_target, "mobile"
+            other, ok = N.norm_number(_get(r, idx, "other_number"))
+
+        if not target or tk in ("empty", "invalid"):
+            rep.reject("Missing or invalid target number", rn)
+            continue
+        if ok == "empty":
+            rep.reject("Missing other-party (B party) number", rn)
+            continue
+        if ok == "invalid":
+            rep.reject("Malformed other-party number", rn)
+            continue
+        if ok in ("sender_id", "short_code", "international"):
+            nonstd[ok] += 1
+            rep.warn("non_standard_number", rn, "Non-standard party (SMS sender ID / short code / international) - "
+                                                 "kept, but excluded from common-number analysis.")
+        if direction is None:
+            rep.warn("unknown_direction", rn, "Call direction could not be determined.")
+
+        dur = N.parse_duration(_get(r, idx, "duration")) if "duration" in idx else None
+        if "duration" in idx:
+            if dur is None:
+                rep.warn("missing_duration", rn, "Duration missing or unparseable - stored as empty.")
+            elif dur < 0:
+                rep.warn("negative_duration", rn, "Negative duration - stored as empty.")
+                dur = None
+        cell_f = N.norm_cell(_get(r, idx, "cell_first"))
+        cell_l = N.norm_cell(_get(r, idx, "cell_last")) or cell_f
+        if "cell_first" in idx and not cell_f:
+            rep.warn("missing_cell", rn, "Cell ID missing - record has no location.")
+        imei = N.clean(_get(r, idx, "imei"))
+        imei = "".join(ch for ch in imei if ch.isdigit()) or ("" if not imei else imei)
+        if "imei" in idx and not imei:
+            rep.warn("missing_imei", rn, "IMEI missing for this record.")
+        imsi = N.clean(_get(r, idx, "imsi"))
+
+        key = (target, other, N.fmt_ts(ts), direction, dur, service)
+        if key in seen:
+            rep.warn("duplicate", rn, f"Exact duplicate record - not imported again.")
+            continue
+        seen[key] = rn
+        targets[target] += 1
+        min_ts = ts if min_ts is None or ts < min_ts else min_ts
+        max_ts = ts if max_ts is None or ts > max_ts else max_ts
+        out.append((case_id, file_id, rn, target, other, 1 if ok in ("mobile", "landline") else 0, direction, service,
+                    N.fmt_ts(ts), dur, cell_f or None, cell_l or None, imei or None, imsi or None,
+                    N.clean(_get(r, idx, "roaming")) or None, N.to_float(_get(r, idx, "lat")),
+                    N.to_float(_get(r, idx, "lon")), N.clean(_get(r, idx, "address")) or None))
+
+    with db.tx() as conn:
+        conn.executemany(
+            "INSERT INTO cdr (case_id, file_id, row_no, target, other, other_valid, direction, service, ts, duration, "
+            "cell_first, cell_last, imei, imsi, roaming, lat, lon, address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            out,
+        )
+        # cells with inline coordinates also become tower references for the case
+        inline = {}
+        for row in out:
+            if row[10] and row[15] is not None and row[16] is not None:
+                inline.setdefault(row[10], (row[2], row[15], row[16], row[17]))
+        for cell, (rn, lat, lon, addr) in inline.items():
+            exists = conn.execute("SELECT 1 FROM towers WHERE case_id=? AND cell_id=?", (case_id, cell)).fetchone()
+            if not exists:
+                conn.execute("INSERT INTO towers (case_id, file_id, row_no, cell_id, lat, lon, address, operator) "
+                             "VALUES (?,?,?,?,?,?,?,?)", (case_id, file_id, rn, cell, lat, lon, addr, "from CDR"))
+    extra = {"targets": [t for t, _ in targets.most_common()],
+             "date_range": [N.fmt_ts(min_ts) if min_ts else None, N.fmt_ts(max_ts) if max_ts else None]}
+    if len(targets) > 1:
+        rep.warn("multiple_targets", 0, f"File contains {len(targets)} target numbers: " + ", ".join(list(targets)[:5]))
+    return {"imported": len(out), "targets": extra["targets"], "extra": extra}
+
+
+def _import_ipdr(case_id, file_id, data, idx, header_row, rep: Report, _target):
+    out = []
+    subs: Counter = Counter()
+    min_ts = max_ts = None
+    for i, r in enumerate(data):
+        if not any(c.strip() for c in r):
+            continue
+        rn = _file_row(header_row, i)
+        st = N.parse_datetime(_get(r, idx, "start_ts"))
+        if st is None:
+            rep.reject("Missing or invalid session start time", rn)
+            continue
+        en = N.parse_datetime(_get(r, idx, "end_ts")) if "end_ts" in idx else None
+        if "end_ts" in idx and en is None:
+            rep.warn("missing_end", rn, "Session end missing/invalid - treated as instantaneous.")
+        if en and en < st:
+            rep.warn("end_before_start", rn, "Session end is before start - end ignored.")
+            en = None
+        pub = N.norm_ip(_get(r, idx, "public_ip"))
+        priv = N.norm_ip(_get(r, idx, "private_ip"))
+        if not pub and not priv:
+            rep.reject("Missing IP address", rn)
+            continue
+        port = N.to_int(_get(r, idx, "public_port"))
+        if "public_port" in idx and port is None:
+            # IP:port combined in the public IP column?
+            raw = N.clean(_get(r, idx, "public_ip"))
+            if ":" in raw:
+                port = N.to_int(raw.rsplit(":", 1)[1])
+        if "public_port" in idx and port is None:
+            rep.warn("missing_port", rn, "Public port missing - CGNAT correlation for this row relies on IP + time only.")
+        msisdn, mk = N.norm_number(_get(r, idx, "msisdn"))
+        if mk in ("empty", "invalid"):
+            rep.warn("missing_msisdn", rn, "Subscriber MSISDN missing/invalid.")
+        dip = N.norm_ip(_get(r, idx, "dest_ip"))
+        dport = N.to_int(_get(r, idx, "dest_port"))
+        subs[msisdn] += 1
+        min_ts = st if min_ts is None or st < min_ts else min_ts
+        max_ts = st if max_ts is None or st > max_ts else max_ts
+        out.append((case_id, file_id, rn, msisdn or None, N.clean(_get(r, idx, "imsi")) or None,
+                    N.clean(_get(r, idx, "imei")) or None, priv or None, pub or None, port, dip or None, dport,
+                    N.fmt_ts(st), N.fmt_ts(en) if en else None, N.to_int(_get(r, idx, "bytes_up")),
+                    N.to_int(_get(r, idx, "bytes_down")), N.norm_cell(_get(r, idx, "cell_id")) or None,
+                    N.clean(_get(r, idx, "apn")) or None, classify(dip, dport) if (dip or dport) else None))
+    with db.tx() as conn:
+        conn.executemany(
+            "INSERT INTO ipdr (case_id, file_id, row_no, msisdn, imsi, imei, private_ip, public_ip, public_port, dest_ip, "
+            "dest_port, start_ts, end_ts, bytes_up, bytes_down, cell_id, apn, service) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            out,
+        )
+    return {"imported": len(out), "targets": [s for s, _ in subs.most_common() if s],
+            "extra": {"subscribers": [{"msisdn": s, "sessions": c} for s, c in subs.most_common()],
+                      "date_range": [N.fmt_ts(min_ts) if min_ts else None, N.fmt_ts(max_ts) if max_ts else None]}}
+
+
+def _import_towers(case_id, file_id, data, idx, header_row, rep: Report, _target):
+    out, seen = [], set()
+    for i, r in enumerate(data):
+        if not any(c.strip() for c in r):
+            continue
+        rn = _file_row(header_row, i)
+        cell = N.norm_cell(_get(r, idx, "cell_id"))
+        lat, lon = N.to_float(_get(r, idx, "lat")), N.to_float(_get(r, idx, "lon"))
+        if not cell:
+            rep.reject("Missing cell ID", rn)
+            continue
+        if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            rep.reject("Missing or invalid coordinates", rn)
+            continue
+        if cell in seen:
+            rep.warn("duplicate_cell", rn, "Cell ID listed more than once - first occurrence used.")
+            continue
+        seen.add(cell)
+        out.append((case_id, file_id, rn, cell, lat, lon, N.clean(_get(r, idx, "address")) or None,
+                    N.clean(_get(r, idx, "azimuth")) or None, N.clean(_get(r, idx, "operator")) or None))
+    with db.tx() as conn:
+        # uploaded tower list takes precedence over coordinates inferred from CDR files
+        conn.execute(f"DELETE FROM towers WHERE case_id=? AND cell_id IN ({','.join('?' * len(seen)) or 'NULL'})",
+                     (case_id, *seen))
+        conn.executemany("INSERT INTO towers (case_id, file_id, row_no, cell_id, lat, lon, address, azimuth, operator) "
+                         "VALUES (?,?,?,?,?,?,?,?,?)", out)
+    return {"imported": len(out), "targets": []}
+
+
+def resolve_locations(case_id: int):
+    """Fill CDR coordinates from the case tower list and refresh unknown-cell warnings."""
+    with db.tx() as conn:
+        conn.execute(
+            """UPDATE cdr SET
+                 lat = (SELECT t.lat FROM towers t WHERE t.case_id=cdr.case_id AND t.cell_id=cdr.cell_first LIMIT 1),
+                 lon = (SELECT t.lon FROM towers t WHERE t.case_id=cdr.case_id AND t.cell_id=cdr.cell_first LIMIT 1),
+                 address = COALESCE(address, (SELECT t.address FROM towers t WHERE t.case_id=cdr.case_id AND t.cell_id=cdr.cell_first LIMIT 1))
+               WHERE case_id=? AND cell_first IS NOT NULL
+                 AND EXISTS (SELECT 1 FROM towers t WHERE t.case_id=cdr.case_id AND t.cell_id=cdr.cell_first)""",
+            (case_id,),
+        )
+    # refresh "unknown cell" information on CDR file reports
+    for f in db.query("SELECT id, report_json FROM files WHERE case_id=? AND kind='cdr'", (case_id,)):
+        rep = json.loads(f["report_json"] or "{}")
+        if not rep:
+            continue
+        unk = db.query(
+            "SELECT cell_first, COUNT(*) n, MIN(row_no) first_row FROM cdr WHERE file_id=? AND cell_first IS NOT NULL "
+            "AND lat IS NULL GROUP BY cell_first ORDER BY n DESC", (f["id"],))
+        rep["unknown_cells"] = [{"cell_id": u["cell_first"], "records": u["n"], "first_row": u["first_row"]} for u in unk]
+        db.execute("UPDATE files SET report_json=? WHERE id=?", (json.dumps(rep), f["id"]))

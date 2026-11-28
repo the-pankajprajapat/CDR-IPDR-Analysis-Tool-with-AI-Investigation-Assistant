@@ -1,0 +1,48 @@
+Cell ID,Latitude,Longitude,Site Address,Azimuth,Operator
+404-70-1100-12001,26.9196,75.827,"Johari Bazaar, Walled City, Jaipur",120,Operator A
+405-871-2200-33001,26.9217,75.8253,"Johari Bazaar, Walled City, Jaipur",120,Operator B
+404-46-3300-52001,26.918,75.8294,"Johari Bazaar, Walled City, Jaipur",120,Operator C
+404-70-1101-12011,26.917,75.818,"Bapu Bazaar, Jaipur",120,Operator A
+405-871-2201-33011,26.9191,75.8163,"Bapu Bazaar, Jaipur",0,Operator B
+404-46-3301-52011,26.9154,75.8204,"Bapu Bazaar, Jaipur",120,Operator C
+404-70-1102-12021,26.899,75.83,"Raja Park, Jaipur",120,Operator A
+405-871-2202-33021,26.9011,75.8283,"Raja Park, Jaipur",120,Operator B
+404-46-3302-52021,26.8974,75.8324,"Raja Park, Jaipur",120,Operator C
+404-70-1103-12031,26.905,75.804,"C-Scheme, Jaipur",120,Operator A
+405-871-2203-33031,26.9071,75.8023,"C-Scheme, Jaipur",120,Operator B
+404-46-3303-52031,26.9034,75.8064,"C-Scheme, Jaipur",240,Operator C
+404-70-1104-12041,26.853,75.765,"Mansarovar Sector 7, Jaipur",0,Operator A
+405-871-2204-33041,26.8551,75.7633,"Mansarovar Sector 7, Jaipur",240,Operator B
+404-46-3304-52041,26.8514,75.7674,"Mansarovar Sector 7, Jaipur",240,Operator C
+404-70-1105-12051,26.952,75.74,"Jhotwara Industrial Area, Jaipur",0,Operator A
+405-871-2205-33051,26.9541,75.7383,"Jhotwara Industrial Area, Jaipur",120,Operator B
+404-46-3305-52051,26.9504,75.7424,"Jhotwara Industrial Area, Jaipur",0,Operator C
+404-70-1106-12061,26.82,75.79,"Sanganer, Jaipur",120,Operator A
+405-871-2206-33061,26.8221,75.7883,"Sanganer, Jaipur",0,Operator B
+404-46-3306-52061,26.8184,75.7924,"Sanganer, Jaipur",0,Operator C
+404-70-1107-12071,26.854,75.815,"Malviya Nagar, Jaipur",0,Operator A
+405-871-2207-33071,26.8561,75.8133,"Malviya Nagar, Jaipur",240,Operator B
+404-46-3307-52071,26.8524,75.8174,"Malviya Nagar, Jaipur",120,Operator C
+404-70-1108-12081,26.911,75.743,"Vaishali Nagar, Jaipur",0,Operator A
+405-871-2208-33081,26.9131,75.7413,"Vaishali Nagar, Jaipur",120,Operator B
+404-46-3308-52081,26.9094,75.7454,"Vaishali Nagar, Jaipur",120,Operator C
+404-70-1109-12091,26.9,75.78,"Sodala, Ajmer Road, Jaipur",240,Operator A
+405-871-2209-33091,26.9021,75.7783,"Sodala, Ajmer Road, Jaipur",0,Operator B
+404-46-3309-52091,26.8984,75.7824,"Sodala, Ajmer Road, Jaipur",120,Operator C
+404-70-1110-12101,26.868,75.662,"Bhankrota, Ajmer Road",120,Operator A
+405-871-2210-33101,26.8701,75.6603,"Bhankrota, Ajmer Road",120,Operator B
+404-46-3310-52101,26.8664,75.6644,"Bhankrota, Ajmer Road",120,Operator C
+404-70-1111-12111,26.813,75.542,"Bagru, NH-48",240,Operator A
+405-871-2211-33111,26.8151,75.5403,"Bagru, NH-48",120,Operator B
+404-46-3311-52111,26.8114,75.5444,"Bagru, NH-48",0,Operator C
+404-70-1112-12121,26.686,75.27,"Dudu, NH-48",120,Operator A
+405-871-2212-33121,26.6881,75.2683,"Dudu, NH-48",240,Operator B
+404-46-3312-52121,26.6844,75.2724,"Dudu, NH-48",0,Operator C
+404-70-1113-12131,26.59,74.86,"Kishangarh, Ajmer",0,Operator A
+405-871-2213-33131,26.5921,74.8583,"Kishangarh, Ajmer",0,Operator B
+404-46-3313-52131,26.5884,74.8624,"Kishangarh, Ajmer",240,Operator C
+405-871-2214-33141,26.9876,75.8496,"Amer Road, Jaipur",0,Operator B
+404-46-3314-52141,26.9839,75.8537,"Amer Road, Jaipur",240,Operator C
+404-70-1115-12151,26.78,75.845,"Sitapura Industrial Area, Jaipur",120,Operator A
+405-871-2215-33151,26.7821,75.8433,"Sitapura Industrial Area, Jaipur",120,Operator B
+404-46-3315-52151,26.7784,75.8474,"Sitapura Industrial Area, Jaipur",0,Operator C
