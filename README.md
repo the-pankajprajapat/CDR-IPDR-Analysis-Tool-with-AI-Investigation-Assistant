@@ -1,0 +1,2 @@
+# CDR-IPDR-Analysis-Tool-with-AI-Investigation-Assistant
+A web-based CDR/IPDR analysis platform with an integrated AI assistant. It imports and normalises telecom records from different operators; identifies communication patterns, common contacts, tower-location timelines and IMEI/SIM changes; and lets investigators ask questions in natural language and receive evidence-linked analytical answers.
