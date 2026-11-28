@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS files (
     case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
     filename TEXT NOT NULL,
     stored_path TEXT,
-    kind TEXT NOT NULL CHECK (kind IN ('cdr','ipdr','tower')),
+    kind TEXT NOT NULL CHECK (kind IN ('cdr','ipdr','tower','towerdump')),
     profile TEXT,
     mapping_json TEXT,
     header_row INTEGER,
@@ -105,6 +105,29 @@ CREATE TABLE IF NOT EXISTS cdr (
 CREATE INDEX IF NOT EXISTS ix_cdr_case_target_ts ON cdr(case_id, target, ts);
 CREATE INDEX IF NOT EXISTS ix_cdr_case_other ON cdr(case_id, other);
 CREATE INDEX IF NOT EXISTS ix_cdr_file ON cdr(file_id);
+
+-- Tower dump: every subscriber (A party) seen on a cell/site during a time window.
+CREATE TABLE IF NOT EXISTS tdump (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    row_no INTEGER NOT NULL,
+    a_party TEXT NOT NULL,
+    b_party TEXT,
+    b_valid INTEGER NOT NULL DEFAULT 0,
+    direction TEXT,
+    service TEXT,
+    ts TEXT NOT NULL,
+    duration INTEGER,
+    cell_id TEXT,
+    imei TEXT,
+    imsi TEXT,
+    roaming TEXT,
+    address TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_tdump_case_a ON tdump(case_id, a_party, ts);
+CREATE INDEX IF NOT EXISTS ix_tdump_case_b ON tdump(case_id, b_party);
+CREATE INDEX IF NOT EXISTS ix_tdump_file ON tdump(file_id);
 
 CREATE TABLE IF NOT EXISTS ipdr (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -246,7 +269,32 @@ def execute(sql: str, params=()) -> int:
         return cur.lastrowid
 
 
+def _migrate(conn: sqlite3.Connection):
+    """Upgrade databases created by older versions (keeps all data)."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='files'").fetchone()
+    if row and "towerdump" not in row[0]:
+        # widen the record-type CHECK constraint (SQLite needs a table rebuild for that)
+        conn.commit()
+        conn.execute("PRAGMA foreign_keys=OFF")
+        try:
+            conn.execute("BEGIN")
+            new_sql = row[0].replace("CREATE TABLE files", "CREATE TABLE files_new", 1).replace(
+                "'cdr','ipdr','tower')", "'cdr','ipdr','tower','towerdump')", 1)
+            conn.execute(new_sql)
+            conn.execute("INSERT INTO files_new SELECT * FROM files")
+            conn.execute("DROP TABLE files")
+            conn.execute("ALTER TABLE files_new RENAME TO files")
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.execute("PRAGMA foreign_keys=ON")
+
+
 def init_db():
     os.makedirs(UPLOAD_DIR, exist_ok=True)
+    with _lock:
+        _migrate(get_conn())
     with tx() as conn:
         conn.executescript(SCHEMA)

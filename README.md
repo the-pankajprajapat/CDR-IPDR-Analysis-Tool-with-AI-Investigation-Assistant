@@ -36,7 +36,7 @@ Open the project folder in VS Code (**File → Open Folder…**) and install the
 - **Run the tests:** go to **Terminal → Run Task… → Run backend tests**.
 - **Work on the UI with live reload:** run the task **"Frontend dev server"**, then open http://localhost:5173.
 
-Open the app, sign in with one of the demo accounts below, and click **"▶ Load synthetic demo case"**. This imports the five files from `sample_data/`. You can also create an empty case and upload the files yourself under **Import data**.
+Open the app, sign in with one of the demo accounts below, and click **"▶ Load synthetic demo case"**. This imports the seven files from `sample_data/` (3 CDRs, 1 IPDR, a cell-site list and 2 tower dumps). You can also create an empty case and upload the files yourself under **Import data**.
 
 | Account | Password | Role | Can do |
 |---|---|---|---|
@@ -54,7 +54,7 @@ Run the backend tests with `cd backend && .venv/bin/python -m pytest -q tests`.
 
 ### 1. Import & normalisation (Import data)
 - **Formats:** CSV, TSV, TXT, XLSX and XLS. The sample covers three different CDR layouts (Operator A CSV, Operator B CSV with `91`-prefixed numbers, and Operator C Excel with title rows above the header), one IPDR file and a cell-tower list.
-- **Detection:** the header row and record type (CDR, IPDR or tower) are detected automatically. Each file is matched to a built-in **operator mapping profile**. If no profile matches, columns are auto-mapped by name.
+- **Detection:** the header row and record type (CDR, IPDR, cell-site list or tower dump) are detected automatically. Metadata lines above the header (ticket no., input value, subscriber details, *Total Records*) are read and shown in the report, and footer lines such as *Disclaimer* are skipped. Each file is matched to a built-in **operator mapping profile**. If no profile matches, columns are auto-mapped by name.
 - **Review before import:** the investigator can correct the mapping in the UI and save it as a new operator profile.
 - **Normalisation:**
   - phone numbers (`+91`/`91`/`0` prefixes removed, short codes and sender IDs flagged)
@@ -76,6 +76,7 @@ Run the backend tests with `cd backend && .venv/bin/python -m pytest -q tests`.
 | **Common numbers** | Cross-suspect correlation: numbers common to 2+ CDRs with per-target counts, and direct links between suspects (de-duplicated across both CDRs) |
 | **Tower locations** | Leaflet map with the tower **sequence/timeline**, most-used towers, co-location of targets (≤1 km, ≤30 min), and "Incident night" quick filter |
 | **IMEI / SIM** | Handset (IMEI) and SIM (IMSI) change events with evidence; handsets used with more than one number |
+| **Tower dump** | All numbers seen on a site: numbers linked to the case (suspects, CDR targets, their contacts, known handsets, calls to suspects or their contacts from the site), numbers present in 2+ dumps, handsets used with several SIMs |
 | **IPDR / IP lookup** | Public IP + **source port** + timestamp correlation (CGNAT) to identify the subscriber session; subscriber summary; IMEI cross-match with CDRs; app/service usage indicators |
 | **Records explorer** | Every normalised record with filters, shown with its **original file and row number** for verification at source |
 | **Findings & verification** | Human-in-the-loop verification queue |
@@ -91,6 +92,7 @@ Run the backend tests with `cd backend && .venv/bin/python -m pytest -q tests`.
   - "Was S1's phone switched off after the incident?"
   - "Show IMEI and SIM changes"
   - "Who used IP 49.36.128.77 port 40123 at 2026-03-15 10:12:33?"
+  - "Which numbers appear in multiple tower dumps?" / "Was 9636201457 at the crime scene?"
   - "Explain the network graph"
   - Hindi, e.g. "14 मार्च की रात S1 कहाँ था?"
 - **Grounded answers:** answers are **computed from the database by the analysis engine**, never invented. Every bullet carries `E1`, `E2`… citations. Clicking a citation highlights the source record (file, row, number, timestamp, tower) in the evidence panel, and one click opens all of them in the Records explorer.
@@ -108,6 +110,24 @@ Run the backend tests with `cd backend && .venv/bin/python -m pytest -q tests`.
 
 ---
 
+## Using your own (synthetic) files
+
+Create a case, open **Import data** and drop a file. Check the detected **record type** and **column mapping**, then click **Validate & import** and read the validation report.
+
+| You have | Record type to choose | Minimum columns | What it unlocks |
+|---|---|---|---|
+| CDR of a number (or of an IMEI) | **CDR** | date/time, B party (and target / A party, or calling + called) | everything except maps |
+| **Cell-site reference list** (cell ID → location) | **Cell-tower reference list** | cell ID, latitude, longitude (address, azimuth optional) | map, tower timeline, co-location |
+| **Tower dump** (all numbers on a site in a time window) | **Tower dump** | A party, date/time (B party, cell ID, IMEI recommended) | Tower dump page, cross-dump and case-link analysis |
+| IPDR | **IPDR** | subscriber, public IP, start time (port recommended) | IP lookup, app usage |
+
+- **LEA-portal CDR exports** (metadata block, `Target / A Party Number`, `'`-prefixed values, `dd/mm/yyyy`, alphanumeric cell IDs, `A2P`/`P2P` SMS, sender IDs such as `AX-EBILLS-T`, *Disclaimer* footer) match the built-in profile **LEA portal CDR (Indian TSP format)**. Routing columns (LRN, SMS centre, switch/TG) are deliberately not mapped.
+- A CDR requested **by IMEI** often repeats records already present in the CDR of the number. These are reported as *cross-file duplicates* and not imported twice. Only the new numbers are added, so a SIM swap shows up under **IMEI / SIM**.
+- Such exports contain addresses but **no latitude/longitude**. Upload a cell-site reference file with the same cell IDs to get the map.
+- If a format is not recognised, map the columns once and save the mapping as a new operator profile.
+
+---
+
 ## Sample data story (synthetic)
 
 **FIR 112/2026: jewellery shop robbery at Johari Bazaar, Jaipur, 14 Mar 2026 around 23:30.** Data covers 1–20 Mar 2026. See `sample_data/case_brief.md`. To regenerate the data deterministically, run `python backend/scripts/generate_sample_data.py`.
@@ -121,6 +141,7 @@ Run the backend tests with `cd backend && .venv/bin/python -m pytest -q tests`.
 | S1 **changes handset** on 15 Mar. **S3 starts using S1's old IMEI** on 16 Mar. S2 **changes SIM** on 16 Mar | IMEI / SIM |
 | The extortion e-mail at 15 Mar 10:12:33 from **49.36.128.77:40123** maps to **S2**. Other subscribers share the IP on different ports (CGNAT) | IPDR / IP lookup |
 | Recon visits: S1, S2 and S3 are co-located at Johari on 10 and 12 Mar | Co-location |
+| Tower dumps of the **Johari Bazaar** cell (14 Mar 22:30–00:30, LEA-portal layout) and the **Kishangarh** cell (15 Mar 02:30–03:45, plain layout): S1 is in both; unknown number **9636201457** ("lookout") is in both and calls FENCE from the scene | Tower dump |
 | Data-quality traps: invalid date, missing B-party, duplicate row, negative duration, `N/A` IMEI, malformed number, title rows in the Excel file, a cell missing from the tower list (Amer, 7 Mar) | Import validation reports |
 
 ---
@@ -139,7 +160,7 @@ backend/   FastAPI · SQLite · pandas · ReportLab · openpyxl
    app/assistant/      nlp.py (EN/HI parser) · engine.py (grounded answers) · llm.py (optional router)
    app/reports.py      PDF & Excel reports
    app/auth.py, audit.py, db.py, main.py, seed.py
-sample_data/  synthetic CDR ×3 (2 CSV layouts + Excel), IPDR, towers, case brief
+sample_data/  synthetic CDR ×3 (2 CSV layouts + Excel), IPDR, cell-site list, tower dumps ×2, case brief
 ```
 
 Configuration (environment variables): `CDR_DATA_DIR` (database and uploads, default `backend/data/`), `CDR_DB_PATH`, `CDR_FRONTEND_DIST`, and `CDR_LLM_*`.

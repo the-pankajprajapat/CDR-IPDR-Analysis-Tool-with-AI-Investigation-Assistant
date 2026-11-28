@@ -70,6 +70,8 @@ export default function Assistant({ ctx, pending, visible }) {
   const logRef = useRef(null)
   const evRefs = useRef({})
   const toast = useToast()
+  const [starters, setStarters] = useState(null)
+  useEffect(() => { api.get(`/api/cases/${ctx.caseId}/assistant/starters`).then(setStarters).catch(() => {}) }, [ctx.caseId])
 
   useEffect(() => {
     api.get(`/api/cases/${ctx.caseId}/chat`).then((rows) => {
@@ -107,10 +109,12 @@ export default function Assistant({ ctx, pending, visible }) {
   }
   const openEvidence = (p) => {
     const cdr = p.evidence.filter((e) => e.kind === 'cdr').map((e) => e.id)
-    if (cdr.length) ctx.nav('records', { ids: cdr, highlight: cdr })
+    const td = p.evidence.filter((e) => e.kind === 'tdump').map((e) => e.id)
+    if (td.length && !cdr.length) ctx.nav('records', { kind: 'tdump', ids: td, highlight: td })
+    else if (cdr.length) ctx.nav('records', { ids: cdr, highlight: cdr })
     else ctx.nav('records', { kind: 'ipdr', ...(p.filters || {}) })
   }
-  const openOne = (e) => ctx.nav('records', e.kind === 'cdr' ? { ids: [e.id], highlight: [e.id] } : { kind: 'ipdr', msisdn: e.msisdn, start: e.ts, end: e.end || e.ts })
+  const openOne = (e) => ctx.nav('records', e.kind === 'cdr' ? { ids: [e.id], highlight: [e.id] } : e.kind === 'tdump' ? { kind: 'tdump', ids: [e.id], highlight: [e.id] } : { kind: 'ipdr', msisdn: e.msisdn, start: e.ts, end: e.end || e.ts })
 
   const saveFinding = async () => {
     try {
@@ -148,8 +152,8 @@ export default function Assistant({ ctx, pending, visible }) {
               <div style={{ fontSize: 34 }}>✦</div>
               <h3>Ask about the records in this case</h3>
               <div className="small muted" style={{ maxWidth: 560 }}>Answers are computed from the uploaded CDR/IPDR data. Every finding references the source file and row; the assistant will say when the data does not support an answer. AI output must be verified by an officer.</div>
-              <div className="sugg" style={{ justifyContent: 'center', maxWidth: 760 }}>{STARTERS_EN.map((s) => <button key={s} onClick={() => send(s)}>{s}</button>)}</div>
-              <div className="sugg" style={{ justifyContent: 'center' }}>{STARTERS_HI.map((s) => <button key={s} onClick={() => send(s)}>{s}</button>)}</div>
+              <div className="sugg" style={{ justifyContent: 'center', maxWidth: 760 }}>{(starters?.en || STARTERS_EN).map((s) => <button key={s} onClick={() => send(s)}>{s}</button>)}</div>
+              <div className="sugg" style={{ justifyContent: 'center' }}>{(starters?.hi || STARTERS_HI).map((s) => <button key={s} onClick={() => send(s)}>{s}</button>)}</div>
             </div>
           )}
           {msgs.map((m) => (m.role === 'user'
@@ -172,7 +176,7 @@ export default function Assistant({ ctx, pending, visible }) {
           {(active?.evidence || []).map((e) => (
             <div key={e.ref} ref={(el) => { evRefs.current[e.ref] = el }} className={'ev-item ' + (flash === e.ref ? 'flash' : '')} onClick={() => openOne(e)}>
               <div className="row"><span className="ref">{e.ref}</span><span className="mono">{e.ts}</span><div className="spacer" /><span className="badge">{e.kind.toUpperCase()}</span></div>
-              {e.kind === 'cdr' ? (
+              {e.kind === 'cdr' || e.kind === 'tdump' ? (
                 <div style={{ marginTop: 3 }}><Num n={e.target} label={ctx.label} /> {e.direction === 'OUT' ? '→' : '←'} <Num n={e.other} label={ctx.label} /> · {e.service}{e.duration != null && e.service === 'VOICE' ? ` · ${e.duration}s` : ''}
                   {e.address && <div className="small muted">{e.address}</div>}</div>
               ) : (

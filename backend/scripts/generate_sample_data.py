@@ -473,3 +473,83 @@ print(f"Sample data written to {os.path.abspath(OUT_DIR)}")
 for s in (s1, s2, s3):
     print(f"  {s.number}: {len(s.events)} events")
 print(f"  IPDR sessions: {len(ipdr_rows)}; towers: {len(TOWER_ROWS)}")
+
+
+# ---------------------------------------------------------------------------
+# Tower dumps (SYNTHETIC). Generated last with a separate RNG so the files above
+# stay identical. Dump 1 = crime-scene cell (Operator A, Johari Bazaar) in the
+# LEA-portal layout with a metadata block; dump 2 = escape-route cell (Operator A,
+# Kishangarh) in a plain layout. S1's rows are taken from his own CDR events, so
+# the dump and the CDR agree. LOOKOUT is unknown to all CDRs but appears in both
+# dumps and calls FENCE (a contact of S1 & S2) from the scene.
+# ---------------------------------------------------------------------------
+td_rnd = random.Random(SEED + 7)
+LOOKOUT = "9636201457"
+LOOKOUT_IMEI = "359871045566778"
+
+
+def td_number():
+    return td_rnd.choice(("98", "99", "97", "96", "94", "93", "88", "87", "70", "63", "62", "78")) + \
+        "".join(str(td_rnd.randint(0, 9)) for _ in range(8))
+
+
+def td_imei():
+    return "35" + "".join(str(td_rnd.randint(0, 9)) for _ in range(13))
+
+
+def build_dump(site, t0, t1, background, extra):
+    cell = CELLS[("A", site)]
+    rows = []
+    for e in s1.events:
+        if t0 <= e.ts <= t1 and e.site_first == site:
+            rows.append((e.ts, S1, e.other, e.direction, e.service, e.duration, e.imei, e.imsi))
+    span = int((t1 - t0).total_seconds())
+    people = [(td_number(), td_imei(), "40470" + "".join(str(td_rnd.randint(0, 9)) for _ in range(10))) for _ in range(background)]
+    # one handset used with two SIMs on site (noise the analyst should be able to see)
+    people.append((td_number(), people[0][1], "40470" + "".join(str(td_rnd.randint(0, 9)) for _ in range(10))))
+    for num, imei, imsi in people + extra:
+        for _ in range(td_rnd.randint(1, 4)):
+            ts = t0 + timedelta(seconds=td_rnd.randint(0, span))
+            if td_rnd.random() < 0.25:
+                rows.append((ts, num, td_rnd.choice(SMS_SENDERS), "IN", "SMS", 0, imei, imsi))
+            else:
+                rows.append((ts, num, td_number(), td_rnd.choice(["IN", "OUT"]), "VOICE", td_rnd.randint(8, 400), imei, imsi))
+    return cell, sorted(rows, key=lambda r: r[0])
+
+
+LOOKOUT_P = (LOOKOUT, LOOKOUT_IMEI, "404701234509876")
+cell1, dump1 = build_dump("JOHARI", at(14, 22, 30), at(15, 0, 30), 140, [LOOKOUT_P])
+for mm in (52, 26):  # lookout calls the fence from the scene
+    dump1.append((at(14, 23 if mm == 26 else 22, mm), LOOKOUT, FENCE, "OUT", "VOICE", td_rnd.randint(20, 70), LOOKOUT_IMEI, LOOKOUT_P[2]))
+dump1.append((at(14, 23, 49), LOOKOUT, s1.benign[2], "OUT", "VOICE", 31, LOOKOUT_IMEI, LOOKOUT_P[2]))
+dump1.sort(key=lambda r: r[0])
+addr1 = SITES["JOHARI"][0]
+with open(os.path.join(OUT_DIR, "tower_dump_johari_bazaar_operatorA.csv"), "w", newline="", encoding="utf-8") as f:
+    w = csv.writer(f)
+    w.writerow(["Ticket Number :", "TD-2026-0315-0042"])
+    w.writerow(["Input Value :", cell1])
+    w.writerow(["Input Type :", "CELL ID"])
+    w.writerow(["Date Range :", "14/03/2026 22:30:00 - 15/03/2026 00:30:00"])
+    w.writerow(["Total Records :", len(dump1)])
+    w.writerow(["Report Generated At :", "15/03/2026 11:05:12"])
+    w.writerow(["SYNTHETIC DEMO DATA - not real subscribers"])
+    w.writerow([])
+    w.writerow(["Target / A Party Number", "Call Type (In/Out)", "B Party Number", "Call Date", "Call Time", "Call Duration",
+                "First BTS Location-Address", "First Cell ID", "Last BTS Location-Address", "Last Cell ID",
+                "Service Type (Voice/SMS)", "IMEI", "IMSI", "Roaming Circle Name"])
+    for ts, a, b, d, svc, dur, imei, imsi in dump1:
+        w.writerow(["'91" + a, d.lower() if td_rnd.random() < 0.5 else d, "'" + (("91" + b) if b.isdigit() else b),
+                    ts.strftime("%d/%m/%Y"), ts.strftime("%H:%M:%S"), dur if svc == "VOICE" else "", addr1, "'" + cell1,
+                    addr1, "'" + cell1, "Voice" if svc == "VOICE" else "A2P" if not b.isdigit() else "P2P",
+                    "'" + imei, "'" + imsi, "RJ"])
+    w.writerow(["Disclaimer : This is system generated synthetic demo data."])
+
+# Escape-route dump: a few background numbers also seen at the scene (highway traffic noise)
+carry = [(r[1], r[6], r[7]) for r in dump1 if r[1] not in (S1, LOOKOUT)][:3]
+cell2, dump2 = build_dump("KISHANGARH", at(15, 2, 30), at(15, 3, 45), 70, [LOOKOUT_P] + carry)
+with open(os.path.join(OUT_DIR, "tower_dump_kishangarh_operatorA.csv"), "w", newline="", encoding="utf-8") as f:
+    w = csv.writer(f)
+    w.writerow(["A PARTY", "B PARTY", "CALL TYPE", "DATE TIME", "DURATION", "CELL ID", "IMEI", "IMSI", "SERVICE"])
+    for ts, a, b, d, svc, dur, imei, imsi in dump2:
+        w.writerow([a, b, "MO" if d == "OUT" else "MT", ts.strftime("%d-%m-%Y %H:%M:%S"), dur, cell2, imei, imsi, svc])
+print("tower dumps:", len(dump1), len(dump2))

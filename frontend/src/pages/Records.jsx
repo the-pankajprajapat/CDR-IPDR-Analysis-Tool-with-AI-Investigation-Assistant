@@ -28,6 +28,17 @@ export default function Records({ ctx }) {
     { label: 'IMSI', render: (r) => <span className="mono small">{r.imsi}</span> },
     { label: 'Source (file · row)', render: (r) => <span className="small">{r.file} · <b>#{r.row_no}</b></span> },
   ]
+  const tdCols = [
+    { label: 'Timestamp', render: (r) => <span className="mono">{r.ts}</span> },
+    { label: 'Number on site', render: (r) => <Num n={r.a_party} label={L} /> },
+    { label: 'Dir', render: (r) => <span className={'badge ' + (r.direction === 'OUT' ? 'blue' : '')}>{r.direction || '?'}</span> },
+    { label: 'Other party', render: (r) => <Num n={r.b_party} label={L} /> },
+    { label: 'Type', key: 'service' },
+    { label: 'Duration', render: (r) => (r.service === 'VOICE' ? fmtDur(r.duration) : '—') },
+    { label: 'Cell / site', render: (r) => <span className="small">{r.address || ''} <span className="mono muted">{r.cell_id}</span></span> },
+    { label: 'IMEI', render: (r) => <span className="mono small">{r.imei}</span> },
+    { label: 'Source (file · row)', render: (r) => <span className="small">{r.file} · <b>#{r.row_no}</b></span> },
+  ]
   const ipCols = [
     { label: 'Start', render: (r) => <span className="mono">{r.start_ts}</span> },
     { label: 'End', render: (r) => <span className="mono">{r.end_ts}</span> },
@@ -48,8 +59,12 @@ export default function Records({ ctx }) {
           <div className="tabs" style={{ margin: 0, border: 0 }}>
             <button className={f.kind === 'cdr' ? 'active' : ''} onClick={() => set('kind', 'cdr')}>CDR</button>
             <button className={f.kind === 'ipdr' ? 'active' : ''} onClick={() => set('kind', 'ipdr')}>IPDR</button>
+            <button className={f.kind === 'tdump' ? 'active' : ''} onClick={() => set('kind', 'tdump')}>Tower dump</button>
           </div>
-          {f.kind === 'cdr' ? <>
+          {f.kind === 'tdump' ? <>
+            <input className="input" placeholder="Number on site" value={f.target} onChange={(e) => set('target', e.target.value)} style={{ width: 140 }} />
+            <input className="input" placeholder="Other party contains…" value={f.other} onChange={(e) => set('other', e.target.value)} style={{ width: 160 }} />
+          </> : f.kind === 'cdr' ? <>
             <select className="input" value={f.target} onChange={(e) => set('target', e.target.value)}>
               <option value="">All targets</option>{ctx.targets.map((t) => <option key={t.number} value={t.number}>{t.label ? t.label + ' · ' : ''}{t.number}</option>)}
             </select>
@@ -84,7 +99,7 @@ export default function Records({ ctx }) {
             page {page} / {Math.max(1, Math.ceil(q.data.total / 100))}
             <button className="btn sm" disabled={page * 100 >= q.data.total} onClick={() => setPage(page + 1)}>Next ›</button>
           </div>}>
-          <Table maxHeight={640} rows={q.data.rows} columns={f.kind === 'cdr' ? cdrCols : ipCols} highlight={(r) => highlight.has(r.id)} empty="No records match these filters" />
+          <Table maxHeight={640} rows={q.data.rows} columns={f.kind === 'cdr' ? cdrCols : f.kind === 'tdump' ? tdCols : ipCols} highlight={(r) => highlight.has(r.id)} empty="No records match these filters" />
           <div className="small muted" style={{ marginTop: 6 }}>Row numbers refer to the line in the original uploaded file (as seen in a spreadsheet viewer), so every record can be verified at source.</div>
         </Card>
       )}

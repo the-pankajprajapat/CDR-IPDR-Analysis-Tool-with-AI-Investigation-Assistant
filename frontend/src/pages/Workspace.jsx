@@ -10,6 +10,7 @@ import Correlation from './Correlation.jsx'
 import LocationPage from './Location.jsx'
 import Devices from './Devices.jsx'
 import Ipdr from './Ipdr.jsx'
+import TowerDump from './TowerDump.jsx'
 import Assistant from './Assistant.jsx'
 import Findings from './Findings.jsx'
 import Reports from './Reports.jsx'
@@ -19,7 +20,7 @@ import { AuditLog } from './Admin.jsx'
 const NAV = [
   ['Investigation', [['overview', '◎', 'Overview'], ['assistant', '✦', 'AI Assistant'], ['findings', '✔', 'Findings & verification']]],
   ['Analysis', [['patterns', '▤', 'Contacts & patterns'], ['network', '⬡', 'Network graph'], ['correlation', '⇄', 'Common numbers'],
-    ['location', '⌖', 'Tower locations'], ['devices', '▣', 'IMEI / SIM'], ['ipdr', '⌁', 'IPDR / IP lookup'], ['records', '☰', 'Records explorer']]],
+    ['location', '⌖', 'Tower locations'], ['devices', '▣', 'IMEI / SIM'], ['towerdump', '⊚', 'Tower dump'], ['ipdr', '⌁', 'IPDR / IP lookup'], ['records', '☰', 'Records explorer']]],
   ['Case', [['import', '⇪', 'Import data'], ['setup', '⚙', 'Suspects & team'], ['reports', '⎙', 'Reports'], ['audit', '⌚', 'Activity log', 'view_audit']]],
 ]
 
@@ -43,7 +44,7 @@ export default function Workspace({ user, caseId, onExit, onLogout }) {
 
   const pages = {
     overview: Overview, import: ImportPage, records: Records, patterns: Patterns, network: Network, correlation: Correlation,
-    location: LocationPage, devices: Devices, ipdr: Ipdr, findings: Findings, reports: Reports, setup: CaseSetup,
+    location: LocationPage, devices: Devices, towerdump: TowerDump, ipdr: Ipdr, findings: Findings, reports: Reports, setup: CaseSetup,
   }
   const Page = pages[tab]
   const title = NAV.flatMap(([, items]) => items).find((i) => i[0] === tab)?.[2]

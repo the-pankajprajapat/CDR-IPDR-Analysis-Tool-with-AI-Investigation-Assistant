@@ -2,17 +2,36 @@ import React, { useState } from 'react'
 import { api } from '../api.js'
 import { useAsync, Card, Table, Loading, ErrorBox, useToast, Modal } from '../components/ui.jsx'
 
+const KIND_LABEL = { cdr: 'CDR', ipdr: 'IPDR', tower: 'CELL-SITE LIST', towerdump: 'TOWER DUMP' }
+const INFO_SKIP = /^(report generated|total records|disclaimer)/i
+
+export function FileInfo({ info }) {
+  const f = info?.fields || {}
+  const keys = Object.keys(f).filter((k) => f[k] && !INFO_SKIP.test(k))
+  if (!keys.length) return null
+  return (
+    <div className="alert info small">
+      <b>File header details</b>{info.input_type && <> · requested by <span className="badge blue">{info.input_type}</span> <span className="mono">{info.input_value}</span></>}
+      {info.total_records != null && <> · states {info.total_records} records</>}
+      <div className="row wrap" style={{ gap: '2px 14px', marginTop: 4 }}>{keys.slice(0, 16).map((k) => <span key={k}><span className="muted">{k}:</span> {f[k]}</span>)}</div>
+    </div>
+  )
+}
+
 export function ImportReport({ rep }) {
   if (!rep || !rep.file) return null
   return (
     <div className="col">
       <div className="row wrap">
-        <span className="badge blue">{rep.kind?.toUpperCase()}</span>
+        <span className="badge blue">{KIND_LABEL[rep.kind] || rep.kind?.toUpperCase()}</span>
         <span className="badge">{rep.profile}</span>
         <span className="badge green">{rep.rows_imported} imported</span>
         <span className={'badge ' + (rep.rows_rejected ? 'red' : 'green')}>{rep.rows_rejected} rejected</span>
         <span className="small muted">of {rep.rows_total} data rows · header on row {rep.header_row}</span>
       </div>
+      <FileInfo info={rep.file_info} kind={rep.kind} />
+      {rep.overlap_with?.length > 0 && <div className="alert info small">Overlaps with already-imported file(s): {rep.overlap_with.map((o) => `${o.file} (${o.records} identical records skipped)`).join('; ')}. Only the new records from this file were added.</div>}
+      {rep.dump && <div className="small">Tower dump: <b>{rep.dump.unique_numbers}</b> unique numbers, <b>{rep.dump.unique_imeis}</b> handsets, cells {rep.dump.cells.map((c) => c.cell_id).join(', ')}</div>}
       {rep.targets?.length > 0 && <div className="small">Target number(s): <span className="mono">{rep.targets.join(', ')}</span> {rep.date_range && <span className="muted">· {rep.date_range[0]} → {rep.date_range[1]}</span>}</div>}
       <div className="small muted mono">SHA-256: {rep.sha256}</div>
       {rep.rejected?.length > 0 && (
@@ -87,7 +106,7 @@ export default function ImportPage({ ctx }) {
   return (
     <div className="col" style={{ gap: 14 }}>
       {canWrite ? (
-        <Card title="Import CDR / IPDR / cell-tower file" actions={<span className="small muted">CSV, TXT, TSV, XLSX, XLS · any operator layout</span>}>
+        <Card title="Import CDR / IPDR / tower dump / cell-site file" actions={<span className="small muted">CSV, TXT, TSV, XLSX, XLS · any operator layout</span>}>
           {!prev && (
             <label className={'drop ' + (over ? 'over' : '')} onDragOver={(e) => { e.preventDefault(); setOver(true) }} onDragLeave={() => setOver(false)}
               onDrop={(e) => { e.preventDefault(); setOver(false); onFile(e.dataTransfer.files[0]) }}>
@@ -103,11 +122,12 @@ export default function ImportPage({ ctx }) {
                 <div className="spacer" />
                 <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>Record type
                   <select className="input" value={prev.kind} onChange={(e) => repreview({ kind: e.target.value })}>
-                    <option value="cdr">CDR (call records)</option><option value="ipdr">IPDR (IP sessions)</option><option value="tower">Cell-tower list</option>
+                    <option value="cdr">CDR (call records)</option><option value="ipdr">IPDR (IP sessions)</option><option value="tower">Cell-tower reference list (cell ID → lat/long)</option><option value="towerdump">Tower dump (all numbers on a site)</option>
                   </select></label>
                 <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>Header row
                   <input className="input" type="number" min="1" style={{ width: 70 }} value={prev.header_row + 1} onChange={(e) => repreview({ header_row: Math.max(0, Number(e.target.value) - 1) })} /></label>
               </div>
+              <FileInfo info={prev.file_info} kind={prev.kind} />
               {prev.preamble?.length > 0 && <div className="alert info small">Skipped {prev.preamble.length} title line(s) above the header: <i>{prev.preamble.map((r) => r.filter(Boolean).join(' ')).join(' | ')}</i></div>}
               <Table maxHeight={380} rows={prev.headers.map((h) => ({ h }))} columns={[
                 { label: 'Column in file', render: (r) => <b>{r.h}</b> },
@@ -120,6 +140,7 @@ export default function ImportPage({ ctx }) {
               ]} />
               {prev.missing_required?.length > 0 && <div className="alert err">Required field(s) not mapped: {prev.missing_required.join('; ')}</div>}
               <div className="row wrap">
+                {prev.kind === 'towerdump' && <div className="alert info small" style={{ flexBasis: '100%' }}>Tower dump: the <b>Target / A party</b> column is the subscriber seen on the site. Every number becomes a row in the <b>Tower dump</b> page, where it is matched with suspects, CDR targets, their contacts and known handsets.</div>}
                 {prev.kind === 'cdr' && <label className="field">Target number override (optional)<input className="input" placeholder="auto-detected" value={target} onChange={(e) => setTarget(e.target.value)} /></label>}
                 <label className="field">Save this mapping as operator profile (optional)<input className="input" placeholder="e.g. Operator X – CDR v2" value={saveAs} onChange={(e) => setSaveAs(e.target.value)} /></label>
                 <div className="spacer" />
@@ -137,12 +158,12 @@ export default function ImportPage({ ctx }) {
         {files.data && (
           <Table rows={files.data} empty="No files imported yet" columns={[
             { label: 'File', key: 'filename' },
-            { label: 'Type', render: (f) => <span className="badge blue">{f.kind.toUpperCase()}</span> },
+            { label: 'Type', render: (f) => <span className="badge blue">{KIND_LABEL[f.kind] || f.kind.toUpperCase()}</span> },
             { label: 'Profile', render: (f) => f.profile || 'auto' },
             { label: 'Imported', render: (f) => `${f.rows_imported}/${f.rows_total}` },
             { label: 'Issues', render: (f) => <span>{f.rows_rejected ? <span className="badge red">{f.rows_rejected} rejected</span> : null} {(f.report?.warnings || []).reduce((a, w) => a + w.count, 0) ? <span className="badge amber">{(f.report.warnings || []).reduce((a, w) => a + w.count, 0)} warnings</span> : null}</span> },
             { label: 'Uploaded', render: (f) => <span className="small">{f.uploaded_at} · {f.uploaded_by_name}</span> },
-            { label: '', render: (f) => <span className="row"><button className="btn sm" onClick={() => setView(f)}>Report</button><button className="btn sm" onClick={() => ctx.nav('records', { file_id: f.id, kind: f.kind === 'ipdr' ? 'ipdr' : 'cdr' })}>Rows</button>{canWrite && <button className="btn sm danger" onClick={() => del(f)}>Delete</button>}</span> },
+            { label: '', render: (f) => <span className="row"><button className="btn sm" onClick={() => setView(f)}>Report</button><button className="btn sm" onClick={() => ctx.nav('records', { file_id: f.id, kind: f.kind === 'ipdr' ? 'ipdr' : f.kind === 'towerdump' ? 'tdump' : 'cdr' })}>Rows</button>{canWrite && <button className="btn sm danger" onClick={() => del(f)}>Delete</button>}</span> },
           ]} />
         )}
       </Card>

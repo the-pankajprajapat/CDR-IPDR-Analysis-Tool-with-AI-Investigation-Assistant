@@ -11,6 +11,8 @@ writes findings and never receives the telecom records.
 """
 from __future__ import annotations
 
+import re
+
 from collections import Counter
 
 from .. import analysis as A
@@ -125,7 +127,7 @@ def answer(case_id: int, question: str, selected: list[str] | None = None) -> di
     if not p.parties and selected:
         p.parties = [s for s in selected if s]
     handler = HANDLERS.get(p.intent, h_unknown)
-    needs_cdr = p.intent not in ("ip", "apps", "help", "guilt", "unknown")
+    needs_cdr = p.intent not in ("ip", "apps", "help", "guilt", "unknown", "towerdump")
     if needs_cdr and not tnums:
         a.unsupported(tr("no_cdr", a.lang))
         a.suggestions = _default_suggestions(ctx, tnums, a.lang)
@@ -508,8 +510,8 @@ def h_night(a: Answer, case_id, tnums):
         if not recs:
             a.bullet(a.L(f"{_who(a, t)}: no night-time records", f"{_who(a, t)}: रात में कोई रिकॉर्ड नहीं"))
             continue
-        cnt = Counter(r["other"] for r in recs)
-        top = ", ".join(f"{a.ctx.short(o)} ({c})" for o, c in cnt.most_common(3))
+        cnt = Counter(r["other"] for r in recs if r.get("other_valid"))
+        top = ", ".join(f"{a.ctx.short(o)} ({c})" for o, c in cnt.most_common(3)) or a.L("only SMS sender IDs / short codes", "केवल SMS सेंडर ID / शॉर्ट कोड")
         a.bullet(a.L(f"{_who(a, t)}: {len(recs)} of {total} records at night ({100 * len(recs) / max(total, 1):.0f}%); main night contacts: {top}",
                      f"{_who(a, t)}: {total} में से {len(recs)} रिकॉर्ड रात में ({100 * len(recs) / max(total, 1):.0f}%); रात के मुख्य संपर्क: {top}"),
                  [a.ctx.ev(r) for r in recs], limit=5)
@@ -629,6 +631,93 @@ def h_devices(a: Answer, case_id, tnums):
         a.text = a.L(f"{len(changes)} IMEI/SIM change event(s) and {len(shared)} handset(s) shared between numbers:",
                      f"{len(changes)} IMEI/सिम बदलाव और {len(shared)} हैंडसेट कई नंबरों में साझा:")
     a.filters = {"kind": "devices"}
+
+
+def h_towerdump(a: Answer, case_id, tnums):
+    from .. import towerdump as TD
+    if not TD.has_dumps(case_id):
+        a.unsupported(a.L("No tower dump has been imported in this case, so presence at a site cannot be checked. Import a tower "
+                          "dump under Import data (record type 'Tower dump').",
+                          "इस केस में कोई टावर डंप इम्पोर्ट नहीं हुआ है, इसलिए किसी साइट पर मौजूदगी जाँची नहीं जा सकती। "
+                          "Import data में 'Tower dump' चुनकर फ़ाइल इम्पोर्ट करें।"))
+        return
+    win = a.L(f" between {a.p.start or '…'} and {a.p.end or '…'}", f" ({a.p.start or '…'} से {a.p.end or '…'} तक)") if (a.p.start or a.p.end) else ""
+    nums = [n for n in (a.p.parties or a.p.numbers)]
+    a.filters = {"kind": "tdump", "start": a.p.start, "end": a.p.end}
+    if nums:
+        found_any = False
+        for n in nums:
+            pres = TD.numbers_in_dumps(case_id, a.p.start, a.p.end, number=n)
+            if not pres:
+                a.bullet(a.L(f"{_who(a, n)} does not appear in the uploaded tower dump(s){win}. (Absence only means no activity "
+                             "was recorded on those cells - the phone may have been idle, switched off or on another network.)",
+                             f"{_who(a, n)} अपलोड किए गए टावर डंप में नहीं मिला{win}। (इसका अर्थ केवल इतना है कि उन सेल पर कोई "
+                             "गतिविधि दर्ज नहीं हुई।)"))
+                continue
+            found_any = True
+            x = pres[0]
+            for d in x["per_dump"]:
+                a.bullet(a.L(f"{_who(a, n)} is present in tower dump {d['file']}: {d['records']} record(s), {d['first']} → {d['last']}",
+                             f"{_who(a, n)} टावर डंप {d['file']} में मौजूद: {d['records']} रिकॉर्ड, {d['first']} → {d['last']}"),
+                         [e for e in x["evidence"] if e["file"] == d["file"]])
+            if x["imeis"]:
+                a.bullet(a.L(f"Handset(s) used on site: {', '.join(x['imeis'])}", f"साइट पर उपयोग हैंडसेट: {', '.join(x['imeis'])}"))
+        a.text = a.L("Tower-dump presence check" + win + ":", "टावर डंप में मौजूदगी" + win + ":")
+        a.supported = True
+        a.suggestions = [a.L("Which numbers appear in multiple tower dumps?", "कौन से नंबर कई टावर डंप में हैं?"),
+                         a.L("Which tower dump numbers are linked to the suspects?", "टावर डंप के कौन से नंबर संदिग्धों से जुड़े हैं?")]
+        if found_any and nums[0] in tnums:
+            a.suggestions.append(a.L(f"Where was {nums[0]} on that day?", f"उस दिन {nums[0]} कहाँ था?"))
+        return
+
+    r = TD.analyse(case_id, a.p.start, a.p.end, limit=50)
+    if not r["total_records"]:
+        a.unsupported(r["note"])
+        return
+    a.text = a.L(f"{len(r['dumps'])} tower dump(s){win}: {r['total_records']} records, {r['unique_numbers']} unique numbers. "
+                 f"{r['case_links_total']} number(s) are linked to the case and {r['multi_dump_total']} appear in 2+ dumps.",
+                 f"{len(r['dumps'])} टावर डंप{win}: {r['total_records']} रिकॉर्ड, {r['unique_numbers']} अलग नंबर। "
+                 f"{r['case_links_total']} नंबर केस से जुड़े हैं और {r['multi_dump_total']} नंबर 2+ डंप में हैं।")
+    multi_first = bool(re.search(r"\b(multiple|several|many|both|more than one|two or more|repeated|all)\b", a.p.text)) or "कई" in a.p.raw
+    if multi_first:
+        a.text = a.L(f"{r['multi_dump_total']} number(s) appear in 2 or more of the {len(r['dumps'])} tower dumps{win}:",
+                     f"{r['multi_dump_total']} नंबर {len(r['dumps'])} में से 2 या अधिक टावर डंप में मिले{win}:")
+        if not r["multi_dump"]:
+            a.text = a.L(f"No number appears in more than one of the {len(r['dumps'])} tower dump(s){win}.",
+                         f"कोई भी नंबर एक से अधिक टावर डंप में नहीं मिला{win}।")
+        for m in r["multi_dump"][:10]:
+            linked = next((l for l in r["case_links"] if l["number"] == m["number"]), None)
+            why = (" — " + "; ".join(x["text"] for x in linked["reasons"])[:160]) if linked else ""
+            a.bullet(a.L(f"{m['label']} in {m['dump_count']} dumps: " + "; ".join(f"{d['file']} {d['first'][5:16]}" for d in m["per_dump"][:4]) + why,
+                         f"{m['label']} {m['dump_count']} डंप में: " + "; ".join(f"{d['file']} {d['first'][5:16]}" for d in m["per_dump"][:4]) + why),
+                     m["evidence"])
+        a.table = {"columns": ["Number", "Dumps", "Records", "First on site", "Last on site", "IMEI(s)"],
+                   "rows": [[m["label"], m["dump_count"], m["records"], m["first"], m["last"], ", ".join(m["imeis"])] for m in r["multi_dump"]]}
+        a.suggestions = [a.L("Which tower dump numbers are linked to the suspects?", "टावर डंप के कौन से नंबर संदिग्धों से जुड़े हैं?")]
+        if r["multi_dump"]:
+            a.suggestions.append(a.L(f"Was {r['multi_dump'][0]['number']} in the tower dumps?", f"क्या {r['multi_dump'][0]['number']} टावर डंप में था?"))
+        return
+    for l in r["case_links"][:8]:
+        a.bullet(a.L(f"{l['label']} — " + "; ".join(x["text"] for x in l["reasons"]) + f" (on site {l['first']} → {l['last']}, {l['dump_count']} dump(s))",
+                     f"{l['label']} — " + "; ".join(x["text"] for x in l["reasons"]) + f" (साइट पर {l['first']} → {l['last']}, {l['dump_count']} डंप)"),
+                 l["evidence"])
+    for m in r["multi_dump"][:8]:
+        if any(m["number"] == l["number"] for l in r["case_links"][:8]):
+            continue
+        a.bullet(a.L(f"{m['label']} appears in {m['dump_count']} dumps: " + "; ".join(f"{d['file']} {d['first'][5:16]}" for d in m["per_dump"][:4]),
+                     f"{m['label']} {m['dump_count']} डंप में: " + "; ".join(f"{d['file']} {d['first'][5:16]}" for d in m["per_dump"][:4])),
+                 m["evidence"])
+    for im in r["imei_multi_sim"][:3]:
+        a.bullet(a.L(f"Handset {im['imei']} used with {len(im['numbers'])} SIMs on site: {', '.join(im['labels'])}",
+                     f"हैंडसेट {im['imei']} साइट पर {len(im['numbers'])} सिम के साथ: {', '.join(im['labels'])}"), im["evidence"])
+    if r["note"]:
+        a.bullet(r["note"])
+    a.table = {"columns": ["Dump file", "Site / address", "Cells", "Window", "Records", "Unique numbers"],
+               "rows": [[d["file"], d["address"] or "—", ", ".join(d["cells"][:3]), f"{d['first']} → {d['last']}", d["records"],
+                         d["unique_numbers"]] for d in r["dumps"]]}
+    a.suggestions = [a.L("Which numbers appear in multiple tower dumps?", "कौन से नंबर कई टावर डंप में हैं?")]
+    if r["case_links"]:
+        a.suggestions.append(a.L(f"Was {r['case_links'][0]['number']} in the tower dumps?", f"क्या {r['case_links'][0]['number']} टावर डंप में था?"))
 
 
 def h_gaps(a: Answer, case_id, tnums):
@@ -807,20 +896,63 @@ def h_explain_activity(a: Answer, case_id, tnums):
 HANDLERS = {
     "help": h_help, "guilt": h_guilt, "top": h_top, "common": h_common, "between": h_between, "window": h_window,
     "number": h_number, "first_last": h_first_last, "summary": h_summary, "night": h_night, "location": h_location,
-    "colocation": h_colocation, "devices": h_devices, "gaps": h_gaps, "unusual": h_unusual, "ip": h_ip, "apps": h_apps,
+    "colocation": h_colocation, "devices": h_devices, "towerdump": h_towerdump, "gaps": h_gaps, "unusual": h_unusual, "ip": h_ip, "apps": h_apps,
     "explain_network": h_explain_network, "explain_activity": h_explain_activity, "unknown": h_unknown,
 }
 
 
+_MONTHS_EN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+_MONTHS_HI = ["जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून", "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर"]
+
+
+def _focus_day(case_id: int) -> tuple[str, str]:
+    """Incident date if set, else the busiest day in the CDRs - so suggestions fit the case's own data."""
+    c = db.query_one("SELECT incident_start FROM cases WHERE id=?", (case_id,)) or {}
+    d = (c.get("incident_start") or "")[:10]
+    if not d:
+        r = db.query_one("SELECT substr(ts,1,10) d FROM cdr WHERE case_id=? GROUP BY d ORDER BY COUNT(*) DESC LIMIT 1", (case_id,)) or {}
+        d = r.get("d") or ""
+    if len(d) == 10:
+        day, mon = int(d[8:10]), int(d[5:7])
+        return f"{day} {_MONTHS_EN[mon - 1]}", f"{day} {_MONTHS_HI[mon - 1]}"
+    return "14 March", "14 मार्च"
+
+
 def _default_suggestions(ctx: A.Ctx, tnums: list[str], lang: str, n: int = 4) -> list[str]:
+    day_en, day_hi = _focus_day(ctx.case_id)
     t = tnums[0] if tnums else "9XXXXXXXXX"
     lab = ctx.suspects[t]["label"] if t in ctx.suspects else t
     t2 = tnums[1] if len(tnums) > 1 else t
     lab2 = ctx.suspects[t2]["label"] if t2 in ctx.suspects else t2
     en = [f"Who are the top 5 contacts of {lab}?", "Which numbers are common between the suspects?",
-          f"Show calls between {lab} and {lab2} on 14 March", f"Where was {lab} on the night of 14 March?",
+          f"Show calls between {lab} and {lab2} on {day_en}", f"Where was {lab} on the night of {day_en}?",
           "Show IMEI and SIM changes", "Give me a case summary", "When were the suspects at the same location?"]
     hi = [f"{lab} के सबसे ज्यादा संपर्क कौन हैं?", "संदिग्धों के बीच कॉमन नंबर कौन से हैं?",
-          f"14 मार्च को {lab} और {lab2} के बीच कॉल दिखाओ", f"14 मार्च की रात {lab} कहाँ था?",
+          f"{day_hi} को {lab} और {lab2} के बीच कॉल दिखाओ", f"{day_hi} की रात {lab} कहाँ था?",
           "IMEI और सिम बदलाव दिखाओ", "केस का सारांश दो", "संदिग्ध एक साथ कहाँ थे?"]
+    from .. import towerdump as TD
+    if TD.has_dumps(ctx.case_id):
+        en.insert(2, "Which tower dump numbers are linked to the suspects?")
+        hi.insert(2, "टावर डंप के कौन से नंबर संदिग्धों से जुड़े हैं?")
+    if len(tnums) < 2:  # single-CDR cases: drop cross-suspect questions
+        en = [q for q in en if "common" not in q and "same location" not in q and " and " not in q]
+        hi = [q for q in hi if "कॉमन" not in q and "एक साथ" not in q and " और " not in q]
     return (hi if lang == "hi" else en)[:n + 2]
+
+
+def starter_questions(case_id: int) -> dict:
+    ctx = A.Ctx(case_id)
+    tnums = [t["number"] for t in A.targets(case_id)]
+    out = {"en": _default_suggestions(ctx, tnums, "en", n=8), "hi": _default_suggestions(ctx, tnums, "hi", n=3)}
+    ip = db.query_one("SELECT public_ip, public_port, start_ts FROM ipdr WHERE case_id=? AND public_ip IS NOT NULL "
+                      "AND public_port IS NOT NULL ORDER BY start_ts LIMIT 1", (case_id,))
+    c = db.query_one("SELECT description FROM cases WHERE id=?", (case_id,)) or {}
+    m = re.search(r"(\d{1,3}(?:\.\d{1,3}){3}).{0,40}?port (\d+)", c.get("description") or "")
+    hit = db.query_one("SELECT public_ip, public_port, start_ts FROM ipdr WHERE case_id=? AND public_ip=? AND public_port=? LIMIT 1",
+                       (case_id, m.group(1), int(m.group(2)))) if m else None
+    ip = hit or ip
+    if ip:
+        out["en"].append(f"Who used IP {ip['public_ip']} port {ip['public_port']} at {ip['start_ts']}?")
+    if tnums:
+        out["en"].append("Show unusual patterns")
+    return out

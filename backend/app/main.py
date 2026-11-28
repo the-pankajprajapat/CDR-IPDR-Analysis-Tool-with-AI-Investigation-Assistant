@@ -321,8 +321,8 @@ class ImportIn(BaseModel):
 @app.post("/api/cases/{cid}/import")
 def do_import(cid: int, body: ImportIn, request: Request, user=Depends(auth.require("write"))):
     auth.check_case_access(user, cid)
-    if body.kind not in ("cdr", "ipdr", "tower"):
-        raise HTTPException(400, "kind must be cdr, ipdr or tower")
+    if body.kind not in ("cdr", "ipdr", "tower", "towerdump"):
+        raise HTTPException(400, "kind must be cdr, ipdr, tower or towerdump")
     src = _pending_path(cid, body.token)
     final_dir = os.path.join(db.UPLOAD_DIR, str(cid))
     final = os.path.join(final_dir, body.token)
@@ -472,6 +472,13 @@ def api_ipdr_apps(cid: int = Depends(_case), msisdn: str | None = None, start: s
     return out
 
 
+@app.get("/api/cases/{cid}/towerdump")
+def api_towerdump(cid: int = Depends(_case), start: str | None = None, end: str | None = None, min_dumps: int = 2):
+    from . import towerdump
+    return towerdump.analyse(cid, start.replace("T", " ") if start else None, end.replace("T", " ") if end else None,
+                             max(2, min_dumps))
+
+
 @app.get("/api/cases/{cid}/records")
 def api_records(cid: int = Depends(_case), kind: str = "cdr", target: str | None = None, other: str | None = None,
                 q: str | None = None, start: str | None = None, end: str | None = None, direction: str | None = None,
@@ -493,6 +500,18 @@ def api_records(cid: int = Depends(_case), kind: str = "cdr", target: str | None
         if imei:
             where.append("imei=?"); p.append(imei)
         table = "ipdr"
+    elif kind == "tdump":
+        tscol, table = "ts", "tdump"
+        if target:
+            where.append("a_party=?"); p.append(target)
+        if other:
+            where.append("b_party LIKE ?"); p.append(f"%{other}%")
+        if q:
+            where.append("(a_party LIKE ? OR b_party LIKE ? OR cell_id LIKE ? OR imei LIKE ? OR address LIKE ?)"); p += [f"%{q}%"] * 5
+        if cell:
+            where.append("cell_id=?"); p.append(cell)
+        if imei:
+            where.append("imei=?"); p.append(imei)
     else:
         tscol = "ts"
         table = "cdr"
@@ -538,6 +557,11 @@ def api_records(cid: int = Depends(_case), kind: str = "cdr", target: str | None
 class AskIn(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
     selected: list[str] | None = None
+
+
+@app.get("/api/cases/{cid}/assistant/starters")
+def api_starters(cid: int = Depends(_case)):
+    return engine.starter_questions(cid)
 
 
 @app.post("/api/cases/{cid}/assistant")

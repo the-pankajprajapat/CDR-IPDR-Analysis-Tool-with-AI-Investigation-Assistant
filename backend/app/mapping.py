@@ -71,7 +71,12 @@ TOWER_FIELDS: dict[str, tuple[str, list[str], list[str]]] = {
     "operator": ("Operator", ["operator", "tsp", "network"], [r"\boperator\b"]),
 }
 
-FIELDS_BY_KIND = {"cdr": CDR_FIELDS, "ipdr": IPDR_FIELDS, "tower": TOWER_FIELDS}
+# A tower dump (all subscribers seen on a cell/site in a time window) uses the same columns as a CDR.
+FIELDS_BY_KIND = {"cdr": CDR_FIELDS, "ipdr": IPDR_FIELDS, "tower": TOWER_FIELDS, "towerdump": CDR_FIELDS}
+KIND_LABELS = {"cdr": "CDR", "ipdr": "IPDR", "tower": "Cell-tower reference", "towerdump": "Tower dump"}
+
+# Columns that look like phone-number/time fields but are network routing data - never auto-map them.
+IGNORE_HEADER_RE = re.compile(r"\blrn\b|\bsms ?cent|\bswitch\b|\bmsc\b|\b(in|out) tg\b|\bforward|\bport in\b")
 
 # What each optional field enables (used for "missing field" impact reporting)
 FIELD_IMPACT = {
@@ -91,12 +96,17 @@ FIELD_IMPACT = {
         "cell_id": "Location of IP sessions unavailable.",
     },
     "tower": {"address": "Tower addresses will not be shown."},
+    "towerdump": {
+        "imei": "Handset matching across tower dumps will be unavailable.",
+        "cell_first": "The cell/site of each record is unknown - dumps are compared per file only.",
+    },
 }
 
 REQUIRED = {
     "cdr": [["datetime", "date"], ["other_number", "calling_number", "called_number"]],
     "ipdr": [["public_ip", "private_ip"], ["start_ts"]],
     "tower": [["cell_id"], ["lat"], ["lon"]],
+    "towerdump": [["datetime", "date"], ["target_number", "calling_number"]],
 }
 
 # Built-in operator-wise profiles: exact header -> field
@@ -118,6 +128,11 @@ BUILTIN_PROFILES = [
         "PUBLIC PORT": "public_port", "DESTINATION IP": "dest_ip", "DESTINATION PORT": "dest_port",
         "SESSION START": "start_ts", "SESSION END": "end_ts", "UPLINK VOLUME(BYTES)": "bytes_up",
         "DOWNLINK VOLUME(BYTES)": "bytes_down", "CELL ID": "cell_id", "APN": "apn"}},
+    {"name": "LEA portal CDR (Indian TSP format)", "kind": "cdr", "mapping": {
+        "Target / A Party Number": "target_number", "Call Type (In/Out)": "call_type", "B Party Number": "other_number",
+        "Call Date": "date", "Call Time": "time", "Call Duration": "duration", "First BTS Location-Address": "address",
+        "First Cell ID": "cell_first", "Last Cell ID": "cell_last", "Service Type (Voice/SMS)": "service", "IMEI": "imei",
+        "IMSI": "imsi", "Roaming Circle Name": "roaming"}},
     {"name": "Cell-tower list (generic)", "kind": "tower", "mapping": {
         "Cell ID": "cell_id", "Latitude": "lat", "Longitude": "lon", "Site Address": "address", "Azimuth": "azimuth",
         "Operator": "operator"}},
@@ -150,6 +165,8 @@ def auto_map(headers: list[str], kind: str) -> dict[str, str]:
     candidates = []
     for idx, raw in enumerate(headers):
         h = norm_header(raw)
+        if IGNORE_HEADER_RE.search(h):
+            continue
         for f, (_, syns, pats) in fields.items():
             sc = _field_score(h, syns, pats)
             if sc:
