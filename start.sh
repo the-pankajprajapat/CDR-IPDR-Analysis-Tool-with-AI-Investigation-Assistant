@@ -9,4 +9,5 @@ cd "$ROOT/frontend"
 [ -d node_modules ] || npm install
 npm run build
 cd "$ROOT/backend"
+echo; echo "  Open http://localhost:8000 in your browser (Ctrl+C to stop)"; echo
 exec .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8000}"

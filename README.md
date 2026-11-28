@@ -8,11 +8,12 @@ A web platform for investigators to **import, normalise and analyse Call Detail 
 
 ## Quick start
 
-Requirements: Python 3.10+ and Node 18+.
+Requirements: Python 3.10–3.12 (3.12 recommended) and Node.js 18+ (LTS).
 
-```bash
-./start.sh                      # installs deps, builds the UI and serves everything on http://localhost:8000
-```
+- **Windows:** double-click `start.bat`
+- **macOS / Linux:** run `bash start.sh` in a terminal
+
+Both scripts install the dependencies, build the UI and serve everything on http://localhost:8000. The first run takes about 5–10 minutes; later runs start in seconds.
 
 To run it manually:
 
