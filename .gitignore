@@ -6,7 +6,8 @@ __pycache__/
 
 # Node / build
 node_modules/
-frontend/dist/
+# frontend/dist IS committed: a pre-built UI means end users do not need Node.js
+# (and avoids native build tools blocked by Windows Smart App Control).
 
 # Runtime data (SQLite DB, uploads) – never commit case data
 backend/data/
