@@ -11,7 +11,7 @@ A web platform for investigators to **import, normalise and analyse Call Detail 
 Requirements: Python 3.10+ (3.12 recommended). A **pre-built UI ships in `frontend/dist`**, so Node.js is only needed if you change the frontend code. Rebuild with `start.bat rebuild` / `bash start.sh rebuild`, or `npm run build` in `frontend/`.
 
 - **Windows:** double-click `start.bat`
-- **macOS / Linux:** run `bash start.sh` in a terminal
+- **macOS / Linux / Kali:** run `bash start.sh` in a terminal. On Debian-based systems you may first need `sudo apt install python3-venv`; the script tells you if so. It listens on 127.0.0.1 by default; use `HOST=0.0.0.0 bash start.sh` to allow other devices.
 
 Both scripts install the Python dependencies and serve everything on http://localhost:8000. The first run takes a few minutes; later runs start in seconds.
 
