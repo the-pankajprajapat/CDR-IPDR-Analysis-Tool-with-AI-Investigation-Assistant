@@ -8,12 +8,14 @@ A web platform for investigators to **import, normalise and analyse Call Detail 
 
 ## Quick start
 
-Requirements: Python 3.10–3.12 (3.12 recommended) and Node.js 18+ (LTS).
+Requirements: Python 3.10+ (3.12 recommended). A **pre-built UI ships in `frontend/dist`**, so Node.js is only needed if you change the frontend code. Rebuild with `start.bat rebuild` / `bash start.sh rebuild`, or `npm run build` in `frontend/`.
 
 - **Windows:** double-click `start.bat`
 - **macOS / Linux:** run `bash start.sh` in a terminal
 
-Both scripts install the dependencies, build the UI and serve everything on http://localhost:8000. The first run takes about 5–10 minutes; later runs start in seconds.
+Both scripts install the Python dependencies and serve everything on http://localhost:8000. The first run takes a few minutes; later runs start in seconds.
+
+> **Windows 11 "Application Control policy has blocked this file":** Smart App Control blocks the native binary of the UI build tool (Rolldown/Vite). You do not need to build: just run `start.bat` without `rebuild`, which uses the pre-built UI. After changing frontend code, rebuild on a machine without that restriction and commit `frontend/dist`.
 
 To run it manually:
 
