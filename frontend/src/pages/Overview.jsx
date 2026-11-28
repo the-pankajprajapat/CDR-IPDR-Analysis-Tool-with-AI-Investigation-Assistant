@@ -1,6 +1,7 @@
 import React from 'react'
 import { api, fmtDur } from '../api.js'
 import { useAsync, Loading, ErrorBox, Card, Stat, ChartBox, COLORS, Sev, Empty, Table } from '../components/ui.jsx'
+import { QuickImport, KIND_LABEL } from '../components/importing.jsx'
 
 export default function Overview({ ctx }) {
   const ov = useAsync(() => api.get(`/api/cases/${ctx.caseId}/overview`), [ctx.caseId])
@@ -14,18 +15,29 @@ export default function Overview({ ctx }) {
   const d = ov.data
   if (!d.files.length) {
     return (
-      <Card>
-        <Empty>
-          <h3 style={{ marginBottom: 8 }}>No data imported yet</h3>
-          <p>Start by adding suspects and importing CDR / IPDR / cell-tower files.</p>
-          <div className="row" style={{ justifyContent: 'center' }}>
-            <button className="btn" onClick={() => ctx.nav('setup')}>Add suspects</button>
-            <button className="btn primary" onClick={() => ctx.nav('import')}>Import files</button>
+      <div className="col" style={{ gap: 14 }}>
+        <Card>
+          <div className="getting-started">
+            <h2>Add the files for this case</h2>
+            <p className="muted">Drop one or more CDR, IPDR, tower-dump or cell-site files. They are recognised and checked automatically, then this dashboard fills in.</p>
           </div>
-        </Empty>
-      </Card>
+          {ctx.can('write') ? <QuickImport caseId={ctx.caseId} big onFinished={() => { ctx.refresh(); ov.reload() }} /> : <div className="alert warn">Your role is read-only – ask an investigator to add files.</div>}
+        </Card>
+        <div className="grid g3">
+          <div className="card tip"><b>CDR</b><span className="small muted">Call / SMS records of a number or IMEI. Unlocks contacts, network graph, common numbers and IMEI/SIM changes.</span></div>
+          <div className="card tip"><b>Cell-site list</b><span className="small muted">Cell ID with latitude/longitude. Puts the CDR towers on the map and enables co-location.</span></div>
+          <div className="card tip"><b>Tower dump / IPDR</b><span className="small muted">Numbers seen on a site, or internet sessions for public IP + port lookups.</span></div>
+        </div>
+      </div>
     )
   }
+  const steps = [
+    { done: d.counts.cdr > 0, text: 'Add CDR files', act: () => ctx.nav('import') },
+    { done: d.counts.towers > 0, text: 'Add a cell-site list to see towers on the map', act: () => ctx.nav('import') },
+    { done: (ctx.case.suspects || []).some((x) => x.name), text: 'Name your suspects (S1, S2…) so you can ask “Where was S1?”', act: () => ctx.nav('setup') },
+    { done: !!ctx.case.incident_start, text: 'Set the incident date/time for “after the incident” questions', act: () => ctx.nav('setup') },
+  ]
+  const todo = steps.filter((x) => !x.done)
   const showEvidence = (h) => {
     const td = h.evidence.filter((e) => e.kind === 'tdump')
     if (td.length) return ctx.nav('records', { kind: 'tdump', ids: td.map((e) => e.id) })
@@ -35,14 +47,26 @@ export default function Overview({ ctx }) {
   return (
     <div className="col" style={{ gap: 14 }}>
       {ctx.case.description && <div className="alert info"><b>Case brief:</b> {ctx.case.description}</div>}
+      {todo.length > 0 && (
+        <div className="card next-steps">
+          <b>Next steps</b>
+          <div className="row wrap" style={{ gap: 8 }}>
+            {steps.map((x, i) => (
+              <button key={i} className={'step ' + (x.done ? 'done' : '')} onClick={x.done ? undefined : x.act} disabled={x.done}>
+                <span>{x.done ? '✓' : i + 1}</span>{x.text}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="grid g4">
-        <Stat label="CDR records" value={d.counts.cdr} sub={`${d.targets.length} target CDR(s)`} />
+        <Stat label="CDR records" value={d.counts.cdr.toLocaleString()} sub={`${d.targets.length} number(s) analysed`} />
         <Stat label="IPDR sessions" value={d.counts.ipdr} />
         {d.counts.tdump ? <Stat label="Tower-dump records" value={d.counts.tdump} sub={`${d.counts.towers} cell sites with coordinates`} /> : <Stat label="Cell sites" value={d.counts.towers} />}
-        <Stat label="Auto-detected patterns" value={d.highlights.length} sub="leads for verification" />
+        <Stat label="Patterns found" value={d.highlights.length} sub="leads to verify" />
       </div>
 
-      <Card title="Automatically detected patterns" actions={<span className="small muted">Click a question to ask the assistant · evidence opens source rows</span>}>
+      <Card title="Automatically detected patterns" actions={<span className="small muted">“Ask” explains a pattern · “Evidence” opens the source rows</span>}>
         {!d.highlights.length && <Empty>No significant patterns detected.</Empty>}
         <div className="col" style={{ gap: 8 }}>
           {d.highlights.map((h, i) => (
@@ -106,10 +130,10 @@ export default function Overview({ ctx }) {
         </Card>
       )}
 
-      <Card title="Imported files" actions={<button className="btn sm" onClick={() => ctx.nav('import')}>Manage</button>}>
+      <Card title="Imported files" actions={<span className="row"><button className="btn sm" onClick={() => ctx.nav('import')}>Manage</button>{ctx.can('write') && <button className="btn sm primary" onClick={() => ctx.nav('import')}>＋ Add files</button>}</span>}>
         <Table rows={d.files} columns={[
           { label: 'File', key: 'filename' },
-          { label: 'Type', render: (f) => <span className="badge blue">{f.kind.toUpperCase()}</span> },
+          { label: 'Type', render: (f) => <span className="badge blue">{KIND_LABEL[f.kind] || f.kind}</span> },
           { label: 'Format profile', render: (f) => f.profile || 'auto-mapped' },
           { label: 'Imported / rows', render: (f) => `${f.rows_imported} / ${f.rows_total}` },
           { label: 'Rejected', render: (f) => (f.rows_rejected ? <span className="badge red">{f.rows_rejected}</span> : <span className="badge green">0</span>) },

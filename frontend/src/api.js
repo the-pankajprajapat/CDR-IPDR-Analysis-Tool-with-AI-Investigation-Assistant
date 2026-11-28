@@ -36,6 +36,7 @@ export const api = {
   post: (url, body) => request('POST', url, body),
   patch: (url, body) => request('PATCH', url, body),
   del: (url) => request('DELETE', url),
+  uploadForm: (url, form) => request('POST', url, form, true),
   upload: (url, file) => { const f = new FormData(); f.append('file', file); return request('POST', url, f, true) },
   download: async (url, filename) => {
     const blob = await request('GET', url)

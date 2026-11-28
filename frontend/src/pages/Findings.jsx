@@ -46,7 +46,7 @@ export default function Findings({ ctx }) {
               <span className="muted">Evidence:</span>
               {f.evidence.slice(0, 12).map((e, i) => <span key={i} className="badge">{e.ref ? e.ref + ' · ' : ''}{e.file} #{e.row}</span>)}
               {f.evidence.length > 12 && <span className="muted">+{f.evidence.length - 12}</span>}
-              <button className="btn sm" onClick={() => ctx.nav('records', { ids: f.evidence.filter((e) => e.kind === 'cdr').map((e) => e.id) })}>Check source rows</button>
+              <button className="btn sm" onClick={() => { const k = ['cdr', 'tdump', 'ipdr'].find((x) => f.evidence.some((e) => e.kind === x)) || 'cdr'; ctx.nav('records', { kind: k, ids: f.evidence.filter((e) => e.kind === k).map((e) => e.id) }) }}>Check source rows</button>
             </div>
           )}
           {f.reviewed_at && <div className="small" style={{ marginTop: 6 }}><b>Review</b> by {f.reviewer} at {f.reviewed_at}: {f.review_note}</div>}

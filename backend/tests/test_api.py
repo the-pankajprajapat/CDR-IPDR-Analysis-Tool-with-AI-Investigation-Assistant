@@ -248,3 +248,38 @@ def test_old_database_is_migrated(tmp_path):
     conn.execute("INSERT INTO files VALUES (2, 1, 'towerdump')")
     assert conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 2
     conn.close()
+
+
+def test_quick_import_dashboard_and_edit(client, io_h, tmp_path):
+    cid = client.post("/api/cases", json={"name": "Quick"}, headers=io_h).json()["id"]
+    path = tmp_path / "LEA_quick_9900011122.csv"
+    path.write_text(LEA_CSV.replace("Subscriber Name :,SYNTHETIC PERSON", "Subscriber Name :,'test person'"))
+    with open(path, "rb") as f:
+        r = client.post(f"/api/cases/{cid}/quick-import", files={"file": (path.name, f)}, headers=io_h).json()
+    assert r["status"] == "imported" and r["report"]["rows_imported"] == 5
+    assert r["new_suspects"] == [{"label": "S1", "name": "Test Person", "number": "9900011122"}]
+    # same file again -> clear error, nothing imported
+    with open(path, "rb") as f:
+        r = client.post(f"/api/cases/{cid}/quick-import", files={"file": (path.name, f)}, headers=io_h).json()
+    assert r["status"] == "error" and "SHA-256" in r["message"]
+    # unrecognisable columns -> kept for review
+    odd = tmp_path / "odd.csv"
+    odd.write_text("foo,bar\n1,2\n3,4\n")
+    with open(odd, "rb") as f:
+        r = client.post(f"/api/cases/{cid}/quick-import", files={"file": (odd.name, f)}, headers=io_h).json()
+    assert r["status"] == "needs_review" and r["token"] and r["missing_required"]
+    # rename case + suspect, dashboard totals
+    assert client.patch(f"/api/cases/{cid}", json={"name": "Renamed case", "incident_start": "2026-09-01T10:00"}, headers=io_h).status_code == 200
+    c = client.get(f"/api/cases/{cid}", headers=io_h).json()
+    assert c["name"] == "Renamed case" and c["incident_start"] == "2026-09-01 10:00:00" and c["counts"]["cdr"] == 5
+    sid = c["suspects"][0]["id"]
+    assert client.patch(f"/api/cases/{cid}/suspects/{sid}", json={"name": "Alias X"}, headers=io_h).status_code == 200
+    assert client.get(f"/api/cases/{cid}", headers=io_h).json()["suspects"][0]["name"] == "Alias X"
+    d = client.get("/api/dashboard", headers=io_h).json()
+    assert d["totals"]["cases"] >= 1 and d["totals"]["cdr"] >= 5 and any(a["case_id"] == cid for a in d["activity"])
+    lst = {x["id"]: x for x in client.get("/api/cases", headers=io_h).json()}
+    assert lst[cid]["targets"] == 1 and "last_activity" in lst[cid]
+    # analyst (read-only) cannot quick-import
+    an = login(client, "analyst", "Analyst@123")
+    with open(path, "rb") as f:
+        assert client.post(f"/api/cases/{cid}/quick-import", files={"file": (path.name, f)}, headers=an).status_code == 403

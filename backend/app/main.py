@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from . import analysis as A
-from . import audit, auth, db, importer, mapping, reports
+from . import audit, auth, db, importer, mapping, normalize, reports
 from .assistant import engine, llm
 
 @asynccontextmanager
@@ -172,7 +172,11 @@ def list_cases(user=Depends(auth.current_user)):
     base = ("SELECT c.*, u.username created_by_name, (SELECT COUNT(*) FROM files f WHERE f.case_id=c.id) files, "
             "(SELECT COUNT(*) FROM cdr WHERE cdr.case_id=c.id) cdr_records, "
             "(SELECT COUNT(*) FROM ipdr WHERE ipdr.case_id=c.id) ipdr_records, "
-            "(SELECT COUNT(*) FROM suspects s WHERE s.case_id=c.id) suspects "
+            "(SELECT COUNT(*) FROM suspects s WHERE s.case_id=c.id) suspects, "
+            "(SELECT COUNT(*) FROM tdump WHERE tdump.case_id=c.id) tdump_records, "
+            "(SELECT COUNT(DISTINCT target) FROM cdr WHERE cdr.case_id=c.id) targets, "
+            "(SELECT COUNT(*) FROM findings fi WHERE fi.case_id=c.id AND fi.status='pending') pending_findings, "
+            "COALESCE((SELECT MAX(uploaded_at) FROM files f WHERE f.case_id=c.id), c.created_at) last_activity "
             "FROM cases c LEFT JOIN users u ON u.id=c.created_by")
     if user["role"] == "admin":
         return db.query(base + " ORDER BY c.id DESC")
@@ -189,11 +193,82 @@ def create_case(body: CaseIn, request: Request, user=Depends(auth.require("write
     return {"id": cid}
 
 
+class CaseUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2)
+    fir_no: str | None = None
+    description: str | None = None
+    incident_start: str | None = None
+    incident_end: str | None = None
+
+
+@app.patch("/api/cases/{cid}")
+def update_case(cid: int, body: CaseUpdate, request: Request, user=Depends(auth.require("write"))):
+    auth.check_case_access(user, cid)
+    changes = body.model_dump(exclude_unset=True)
+    for k in ("incident_start", "incident_end"):
+        if changes.get(k):
+            v = changes[k].replace("T", " ")
+            changes[k] = v + ":00" if len(v) == 16 else v
+        elif k in changes:
+            changes[k] = None
+    if changes:
+        db.execute(f"UPDATE cases SET {', '.join(f'{k}=?' for k in changes)} WHERE id=?", (*changes.values(), cid))
+        audit.log(request, user, "case_update", cid, {"fields": list(changes)})
+        mark_audited(request)
+    return {"ok": True}
+
+
+@app.get("/api/dashboard")
+def dashboard(user=Depends(auth.current_user)):
+    if user["role"] == "admin":
+        ids = [r["id"] for r in db.query("SELECT id FROM cases")]
+    else:
+        ids = [r["case_id"] for r in db.query("SELECT case_id FROM case_members WHERE user_id=?", (user["id"],))]
+    if not ids:
+        return {"totals": {"cases": 0, "files": 0, "cdr": 0, "ipdr": 0, "tdump": 0, "towers": 0, "targets": 0,
+                           "pending": 0, "verified": 0}, "activity": [], "pending": []}
+    ph = ",".join("?" * len(ids))
+    t = db.query_one(
+        f"SELECT (SELECT COUNT(*) FROM files WHERE case_id IN ({ph})) files, (SELECT COUNT(*) FROM cdr WHERE case_id IN ({ph})) cdr, "
+        f"(SELECT COUNT(*) FROM ipdr WHERE case_id IN ({ph})) ipdr, (SELECT COUNT(*) FROM tdump WHERE case_id IN ({ph})) tdump, "
+        f"(SELECT COUNT(*) FROM towers WHERE case_id IN ({ph})) towers, "
+        f"(SELECT COUNT(*) FROM (SELECT DISTINCT case_id, target FROM cdr WHERE case_id IN ({ph}))) targets, "
+        f"(SELECT COUNT(*) FROM findings WHERE status='pending' AND case_id IN ({ph})) pending, "
+        f"(SELECT COUNT(*) FROM findings WHERE status='verified' AND case_id IN ({ph})) verified", ids * 8)
+    t["cases"] = len(ids)
+    names = {r["id"]: r["name"] for r in db.query(f"SELECT id, name FROM cases WHERE id IN ({ph})", ids)}
+    labels = {"login": "signed in", "case_create": "created the case", "file_import": "imported a file", "case_update": "updated the case",
+              "assistant_query": "asked the assistant", "finding_create": "raised a finding", "finding_review": "reviewed a finding",
+              "report_pdf": "downloaded the PDF report", "report_xlsx": "downloaded the Excel report",
+              "demo_case_load": "loaded the demo case", "file_delete": "deleted a file", "finding_verified": "verified a finding",
+              "finding_rejected": "rejected a finding", "suspect_add": "added a suspect"}
+    act = db.query(f"SELECT ts, username, action, case_id, details FROM audit_log WHERE case_id IN ({ph}) AND action IN "
+                   f"({','.join('?' * len(labels))}) ORDER BY id DESC LIMIT 12", (*ids, *labels))
+    for a in act:
+        a["case_name"] = names.get(a["case_id"])
+        a["text"] = labels.get(a["action"], a["action"])
+        try:
+            d = json.loads(a.pop("details") or "{}")
+        except Exception:
+            d = {}
+        a["detail"] = d.get("filename") or d.get("question") or d.get("name") or ""
+    pend = db.query(f"SELECT id, case_id, statement, created_at FROM findings WHERE status='pending' AND case_id IN ({ph}) "
+                    "ORDER BY id DESC LIMIT 6", ids)
+    for f in pend:
+        f["case_name"] = names.get(f["case_id"])
+    return {"totals": t, "activity": act, "pending": pend}
+
+
 @app.get("/api/cases/{cid}")
 def get_case(cid: int, user=Depends(auth.current_user)):
     case = auth.check_case_access(user, cid)
     case["members"] = db.query("SELECT u.id, u.username, u.full_name, u.role FROM case_members m JOIN users u ON u.id=m.user_id WHERE m.case_id=?", (cid,))
     case["suspects"] = db.query("SELECT * FROM suspects WHERE case_id=? ORDER BY label", (cid,))
+    case["counts"] = db.query_one(
+        "SELECT (SELECT COUNT(*) FROM files WHERE case_id=?) files, (SELECT COUNT(*) FROM cdr WHERE case_id=?) cdr, "
+        "(SELECT COUNT(*) FROM ipdr WHERE case_id=?) ipdr, (SELECT COUNT(*) FROM tdump WHERE case_id=?) tdump, "
+        "(SELECT COUNT(*) FROM towers WHERE case_id=?) towers, "
+        "(SELECT COUNT(*) FROM findings WHERE case_id=? AND status='pending') pending", (cid,) * 6)
     return case
 
 
@@ -244,6 +319,25 @@ def add_suspect(cid: int, body: SuspectIn, request: Request, user=Depends(auth.r
     return {"id": sid}
 
 
+class SuspectUpdate(BaseModel):
+    label: str | None = Field(default=None, min_length=1, max_length=20)
+    name: str | None = None
+
+
+@app.patch("/api/cases/{cid}/suspects/{sid}")
+def edit_suspect(cid: int, sid: int, body: SuspectUpdate, request: Request, user=Depends(auth.require("write"))):
+    auth.check_case_access(user, cid)
+    ch = {k: v.strip() for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
+    if ch:
+        try:
+            db.execute(f"UPDATE suspects SET {', '.join(f'{k}=?' for k in ch)} WHERE id=? AND case_id=?", (*ch.values(), sid, cid))
+        except Exception:
+            raise HTTPException(400, "Another suspect already uses this label")
+        audit.log(request, user, "suspect_update", cid, {"id": sid, **ch})
+        mark_audited(request)
+    return {"ok": True}
+
+
 @app.delete("/api/cases/{cid}/suspects/{sid}")
 def del_suspect(cid: int, sid: int, request: Request, user=Depends(auth.require("write"))):
     auth.check_case_access(user, cid)
@@ -265,9 +359,7 @@ def _pending_path(cid: int, token: str) -> str:
     return p
 
 
-@app.post("/api/cases/{cid}/upload")
-async def upload(cid: int, request: Request, file: UploadFile = File(...), user=Depends(auth.require("write"))):
-    auth.check_case_access(user, cid)
+async def _save_upload(cid: int, file: UploadFile) -> tuple[str, str, int]:
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in ALLOWED_EXT:
         raise HTTPException(400, f"Unsupported file type '{ext}'. Allowed: {', '.join(sorted(ALLOWED_EXT))}")
@@ -285,14 +377,79 @@ async def upload(cid: int, request: Request, file: UploadFile = File(...), user=
                 raise HTTPException(413, f"File larger than {MAX_UPLOAD_MB} MB")
             f.write(chunk)
     os.chmod(path, 0o600)
+    return token, path, size
+
+
+def _preview_or_400(path: str) -> dict:
     try:
-        prev = importer.preview(path)
+        return importer.preview(path)
     except Exception as e:
         os.remove(path)
         raise HTTPException(400, f"Could not read file: {e}")
+
+
+@app.post("/api/cases/{cid}/upload")
+async def upload(cid: int, request: Request, file: UploadFile = File(...), user=Depends(auth.require("write"))):
+    auth.check_case_access(user, cid)
+    token, path, size = await _save_upload(cid, file)
+    prev = _preview_or_400(path)
     audit.log(request, user, "file_upload", cid, {"filename": file.filename, "bytes": size})
     mark_audited(request)
     return {"token": token, "filename": file.filename, **prev}
+
+
+def _label_targets(cid: int, rep: dict) -> list[dict]:
+    """Add newly seen CDR target numbers as suspects S1, S2... (name taken from the file header when present)."""
+    if rep.get("kind") != "cdr" or not rep.get("targets"):
+        return []
+    existing = db.query("SELECT label, number FROM suspects WHERE case_id=?", (cid,))
+    have = {s["number"] for s in existing}
+    used = {s["label"] for s in existing}
+    info = rep.get("file_info") or {}
+    fields = info.get("fields") or {}
+    sub_name = next((v for k, v in fields.items() if k.lower().startswith(("subscriber name", "customer name", "name of subscriber"))), "")
+    in_num = normalize.norm_number(info.get("input_value"))[0] if info.get("input_type") == "MSISDN" else None
+    added = []
+    for t in rep["targets"]:
+        if t in have:
+            continue
+        n = 1
+        while f"S{n}" in used:
+            n += 1
+        label = f"S{n}"
+        used.add(label)
+        name = sub_name if (in_num == t and sub_name and sub_name != "-") else ""
+        db.execute("INSERT INTO suspects (case_id, label, name, number) VALUES (?,?,?,?)", (cid, label, name.title()[:80], t))
+        added.append({"label": label, "name": name.title()[:80], "number": t})
+    return added
+
+
+@app.post("/api/cases/{cid}/quick-import")
+async def quick_import(cid: int, request: Request, file: UploadFile = File(...), label_targets: bool = True,
+                       user=Depends(auth.require("write"))):
+    """One step: upload, auto-detect type + mapping, validate and import. Files whose required columns could not be
+    recognised are kept pending and returned for review (status 'needs_review')."""
+    auth.check_case_access(user, cid)
+    token, path, size = await _save_upload(cid, file)
+    prev = _preview_or_400(path)
+    audit.log(request, user, "file_upload", cid, {"filename": file.filename, "bytes": size})
+    if prev["missing_required"]:
+        mark_audited(request)
+        return {"status": "needs_review", "token": token, "filename": file.filename, **prev}
+    final = os.path.join(db.UPLOAD_DIR, str(cid), token)
+    shutil.move(path, final)
+    try:
+        rep = importer.import_file(cid, final, file.filename, prev["kind"], prev["mapping"], prev["header_row"], user["id"],
+                                   prev["profile"])
+    except ValueError as e:
+        os.remove(final)
+        mark_audited(request)
+        return {"status": "error", "filename": file.filename, "message": str(e)}
+    added = _label_targets(cid, rep) if label_targets else []
+    audit.log(request, user, "file_import", cid, {"filename": file.filename, "kind": prev["kind"], "imported": rep["rows_imported"],
+                                                  "rejected": rep["rows_rejected"], "sha256": rep["sha256"], "mode": "quick"})
+    mark_audited(request)
+    return {"status": "imported", "filename": file.filename, "report": rep, "new_suspects": added}
 
 
 class PreviewIn(BaseModel):
@@ -316,6 +473,7 @@ class ImportIn(BaseModel):
     profile: str | None = None
     target_number: str | None = None
     save_profile_as: str | None = None
+    label_targets: bool = False
 
 
 @app.post("/api/cases/{cid}/import")
@@ -340,6 +498,8 @@ def do_import(cid: int, body: ImportIn, request: Request, user=Depends(auth.requ
     audit.log(request, user, "file_import", cid, {"filename": body.filename, "kind": body.kind, "imported": rep["rows_imported"],
                                                   "rejected": rep["rows_rejected"], "sha256": rep["sha256"]})
     mark_audited(request)
+    if body.label_targets:
+        rep["new_suspects"] = _label_targets(cid, rep)
     return rep
 
 
