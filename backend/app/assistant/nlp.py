@@ -25,7 +25,7 @@ HINDI_MAP = [
     ("स्विच ऑफ", " switched off "), ("बंद", " switched off "),
     ("असामान्य", " unusual "), ("संदिग्ध गतिविधि", " unusual "), ("पैटर्न", " pattern "),
     ("संदिग्धों", " suspects "), ("संदिग्ध", " suspect "), ("आरोपी", " suspect "),
-    ("रात", " night "), ("टावरों", " towers "), ("टावर", " tower "), ("टॉवर", " tower "),
+    ("रात", " night "), ("टावरों", " towers "), ("टावर", " tower "), ("डंप", " dump "), ("मौजूद", " present "), ("घटनास्थल", " scene "), ("टॉवर", " tower "),
     ("लोकेशन", " location "), ("स्थान", " location "), ("जगह", " location "), ("कहाँ", " where "), ("कहां", " where "),
     ("आईएमईआई", " imei "), ("हैंडसेट", " handset "), ("मोबाइल फोन", " handset "), ("डिवाइस", " device "),
     ("सिम", " sim "), ("बदलाव", " change "), ("बदला", " change "), ("बदली", " change "), ("बदल", " change "),
@@ -244,6 +244,7 @@ def extract_window(p: Parsed, default_year: int):
 INTENT_RULES = [
     ("guilt", r"\b(guilty|culprit|criminal|who did (it|this|the (crime|robbery|theft|murder))|who committed|committed the|is \w+ (the )?(accused|thief|robber|offender)|should \w+ be arrested|arrest)\b|दोषी|अपराधी"),
     ("help", r"\b(help|what can you|how to use|capabilities)\b"),
+    ("towerdump", r"\btower ?-?dumps?\b|\bdumps?\b|\b(at|on|near) the (crime )?(scene|spot)\b|\bpresent (at|on|near)\b|\bscene of (crime|offen[cs]e)\b"),
     ("explain_network", r"\bexplain\b.*\b(network|graph|link chart)\b|\b(network|graph)\b.*\bexplain\b"),
     ("explain_activity", r"\bexplain\b.*\b(chart|hourly|activity|timeline|histogram)\b"),
     ("devices", r"\b(imei|imsi|handset|device|sim (change|swap|card)|sims?\b.*\bchange|changed (the )?(sim|phone|handset)|phone change|new phone)"),

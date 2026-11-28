@@ -4,7 +4,8 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta
 
-SENDER_ID_RE = re.compile(r"^[A-Z]{2}-[A-Z0-9]{3,9}$")
+# TRAI headers: "AX-EBILLS", plus the newer category suffix "-P/-S/-T/-G" (e.g. "VK-BNKALT-T", "AD-549876-S")
+SENDER_ID_RE = re.compile(r"^[A-Z]{2}-[A-Z0-9]{3,9}(-[A-Z])?$")
 
 DT_FORMATS = [
     "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M:%S",
@@ -21,6 +22,12 @@ def clean(v) -> str:
     if v is None:
         return ""
     s = str(v).strip()
+    # LEA/portal exports prefix values with an apostrophe (Excel "text" marker): '9198..., '4058...'
+    if s.startswith("'"):
+        s = s[1:-1] if s.endswith("'") and len(s) > 1 else s[1:]
+        s = s.strip()
+    elif len(s) > 1 and s[0] == s[-1] == '"':
+        s = s[1:-1].strip()
     if s.lower() in ("nan", "none", "null", "n/a", "na", "-", "--", "nil"):
         return ""
     if re.fullmatch(r"\d+\.0", s):  # numbers read from Excel as floats
@@ -155,7 +162,10 @@ def norm_direction(v) -> str | None:
 
 
 def norm_service(call_type_val=None, service_val=None) -> str:
-    s = (clean(service_val) + " " + clean(call_type_val)).lower()
+    sv = clean(service_val).lower()
+    if sv in ("a2p", "p2p", "mms", "sms-mo", "sms-mt", "a2p sms", "p2p sms", "ussd"):
+        return "SMS"
+    s = (sv + " " + clean(call_type_val)).lower()
     if "sms" in s or s.strip() in ("smt", "smo") or " smt" in s or " smo" in s:
         return "SMS"
     if any(k in s for k in ("gprs", "data", "internet", "volte data")):

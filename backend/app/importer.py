@@ -7,6 +7,7 @@ store with original file row numbers -> produce a data-quality report.
 from __future__ import annotations
 
 import csv
+import re
 import hashlib
 import io
 import json
@@ -104,16 +105,70 @@ def sha256_file(path: str) -> str:
 # ---------------------------------------------------------------------------
 # Preview
 # ---------------------------------------------------------------------------
+def classify_identifier(v: str) -> str | None:
+    """What kind of identifier was a CDR requested for? (LEA portal 'Input Value')."""
+    s = N.clean(v).replace(" ", "")
+    if not s:
+        return None
+    d = re.sub(r"\D", "", s)
+    if re.search(r"[A-Za-z]", s) or "-" in s:
+        return "CELL ID"
+    if len(d) in (10, 12) and (len(d) == 10 or d.startswith("91")):
+        return "MSISDN"
+    if len(d) == 15 and d[:3] in ("404", "405"):
+        return "IMSI"
+    if len(d) in (14, 15, 16):
+        return "IMEI"
+    return None
+
+
+def parse_preamble(pre_rows: list[list[str]]) -> dict:
+    """Read 'Key :, value' metadata lines above the header (ticket no., input value, subscriber details...)."""
+    info: dict = {}
+    for r in pre_rows:
+        cells = [c for c in r if c is not None and str(c).strip() != ""]
+        if len(cells) < 2:
+            continue
+        key = str(cells[0]).strip().rstrip(":").strip()
+        if not key or len(key) > 60:
+            continue
+        info[key] = N.clean(cells[1])
+    out: dict = {"fields": info}
+    for k, v in info.items():
+        kl = k.lower()
+        if kl.startswith("input value") or kl in ("msisdn", "target", "target number", "imei", "cell id"):
+            out["input_value"] = v
+            out["input_type"] = classify_identifier(v)
+        elif kl.startswith("total records") or kl == "record count":
+            n = N.to_int(v)
+            if n is not None:
+                out["total_records"] = n
+    return out
+
+
+def _is_data_row(r) -> bool:
+    """Footer/comment lines (e.g. 'Disclaimer : system generated data') have at most one non-empty cell."""
+    return sum(1 for c in r if c and str(c).strip()) >= 2
+
+
 def preview(path: str, kind: str | None = None, header_row: int | None = None) -> dict:
     rows = read_table(path, max_rows=400)
     if not rows:
         raise ValueError("File is empty or unreadable")
     hr = detect_header_row(rows) if header_row is None else header_row
     headers = _dedupe_headers(rows[hr])
+    info = parse_preamble(rows[:hr])
     profile = mapping.match_profile(headers)
     kind_guess = profile["kind"] if profile else mapping.guess_kind(headers)
+    if kind_guess == "cdr":
+        tmp = profile["mapping"] if profile else mapping.auto_map(headers, "cdr")
+        tcol = next((h for h, f in tmp.items() if f == "target_number"), None)
+        distinct_a = len({N.norm_number(dict(zip(headers, r)).get(tcol))[0] for r in rows[hr + 1:] if _is_data_row(r)}) if tcol else 0
+        name_hint = re.search(r"tower.?dump|\bdump\b|\btd\b", os.path.basename(path).lower().replace("_", " "))
+        if info.get("input_type") == "CELL ID" or distinct_a >= 15 or name_hint:
+            kind_guess = "towerdump"
     kind = kind or kind_guess
-    if profile and profile["kind"] == kind:
+    if profile and (profile["kind"] == kind or (profile["kind"] == "cdr" and kind == "towerdump")):
         mp = {h: f for h, f in profile["mapping"].items() if h in headers}
     else:
         profile = None
@@ -124,7 +179,7 @@ def preview(path: str, kind: str | None = None, header_row: int | None = None) -
         "profile": profile["name"] if profile else None, "mapping": mp,
         "missing_required": mapping.missing_required(mp, kind),
         "field_options": {k: mapping.field_options(k) for k in mapping.FIELDS_BY_KIND},
-        "sample": sample, "preamble": [r for r in rows[:hr] if any(r)],
+        "sample": sample, "preamble": [r for r in rows[:hr] if any(r)], "file_info": info,
     }
 
 
@@ -183,7 +238,8 @@ def import_file(case_id: int, path: str, filename: str, kind: str, col_map: dict
         (case_id, filename, path, kind, profile, json.dumps(col_map), header_row, sha, user_id),
     )
     rep = Report()
-    fn = {"cdr": _import_cdr, "ipdr": _import_ipdr, "tower": _import_towers}[kind]
+    info = parse_preamble(rows[:header_row])
+    fn = {"cdr": _import_cdr, "ipdr": _import_ipdr, "tower": _import_towers, "towerdump": _import_tdump}[kind]
     try:
         stats = fn(case_id, file_id, data, idx, header_row, rep, target_override)
     except Exception:
@@ -195,10 +251,20 @@ def import_file(case_id: int, path: str, filename: str, kind: str, col_map: dict
                       for f, msg in mapping.FIELD_IMPACT[kind].items() if f not in present]
     if kind == "cdr" and "lat" in missing_fields and "cell_first" not in present:
         pass
+    rows_total = len([r for r in data if _is_data_row(r)])
+    notes = len([r for r in data if any(str(c).strip() for c in r) and not _is_data_row(r)])
+    if notes:
+        rep.warn("footer_lines", 0, f"{notes} footer/comment line(s) (e.g. disclaimer) skipped - not data.")
+    if info.get("total_records") is not None and info["total_records"] != rows_total:
+        rep.warn("record_count_mismatch", 0, f"File header states {info['total_records']} records but {rows_total} data rows "
+                                             "were found - the file may be incomplete or truncated.")
+    if kind == "cdr" and info.get("input_type") in ("IMEI", "IMSI"):
+        rep.warn("requested_by_device", 0, f"This CDR was requested by {info['input_type']} {info.get('input_value')} - it "
+                                           "can contain several phone numbers used in that device/SIM.")
     report = {
         "file": filename, "kind": kind, "profile": profile or "Auto-detected mapping", "sha256": sha,
-        "header_row": header_row + 1, "mapping": col_map,
-        "rows_total": len([r for r in data if any(c.strip() for c in r)]),
+        "header_row": header_row + 1, "mapping": col_map, "file_info": info,
+        "rows_total": rows_total,
         "rows_imported": stats["imported"], "rows_rejected": sum(len(v) for v in rep.rejected.values()),
         "missing_fields": missing_fields, **rep.to_dict(), **stats.get("extra", {}),
     }
@@ -248,8 +314,14 @@ def _import_cdr(case_id, file_id, data, idx, header_row, rep: Report, target_ove
     min_ts = max_ts = None
     targets: Counter = Counter()
     nonstd: Counter = Counter()
+    # records already in the case from other files (e.g. IMEI-based CDR overlapping the MSISDN-based CDR)
+    existing: dict = {}
+    fnames = {f["id"]: f["filename"] for f in db.query("SELECT id, filename FROM files WHERE case_id=?", (case_id,))}
+    for e in db.query("SELECT file_id, target, other, ts, direction, duration, service FROM cdr WHERE case_id=?", (case_id,)):
+        existing.setdefault((e["target"], e["other"], e["ts"], e["direction"], e["duration"], e["service"]), e["file_id"])
+    overlap: Counter = Counter()
     for i, r in enumerate(data):
-        if not any(c.strip() for c in r):
+        if not _is_data_row(r):
             continue
         rn = _file_row(header_row, i)
         ts = N.parse_datetime(_get(r, idx, "datetime"), _get(r, idx, "date"), _get(r, idx, "time"))
@@ -309,7 +381,7 @@ def _import_cdr(case_id, file_id, data, idx, header_row, rep: Report, target_ove
             rep.warn("unknown_direction", rn, "Call direction could not be determined.")
 
         dur = N.parse_duration(_get(r, idx, "duration")) if "duration" in idx else None
-        if "duration" in idx:
+        if "duration" in idx and service == "VOICE":
             if dur is None:
                 rep.warn("missing_duration", rn, "Duration missing or unparseable - stored as empty.")
             elif dur < 0:
@@ -317,8 +389,8 @@ def _import_cdr(case_id, file_id, data, idx, header_row, rep: Report, target_ove
                 dur = None
         cell_f = N.norm_cell(_get(r, idx, "cell_first"))
         cell_l = N.norm_cell(_get(r, idx, "cell_last")) or cell_f
-        if "cell_first" in idx and not cell_f:
-            rep.warn("missing_cell", rn, "Cell ID missing - record has no location.")
+        if "cell_first" in idx and not cell_f and service == "VOICE":
+            rep.warn("missing_cell", rn, "Cell ID missing on a voice call - record has no location.")
         imei = N.clean(_get(r, idx, "imei"))
         imei = "".join(ch for ch in imei if ch.isdigit()) or ("" if not imei else imei)
         if "imei" in idx and not imei:
@@ -328,6 +400,11 @@ def _import_cdr(case_id, file_id, data, idx, header_row, rep: Report, target_ove
         key = (target, other, N.fmt_ts(ts), direction, dur, service)
         if key in seen:
             rep.warn("duplicate", rn, f"Exact duplicate record - not imported again.")
+            continue
+        if key in existing:
+            overlap[fnames.get(existing[key], "another file")] += 1
+            rep.warn("cross_file_duplicate", rn, "Record already imported from another file of this case (e.g. an IMEI-based "
+                                                 "and a number-based CDR of the same subscriber) - not imported again.")
             continue
         seen[key] = rn
         targets[target] += 1
@@ -356,9 +433,79 @@ def _import_cdr(case_id, file_id, data, idx, header_row, rep: Report, target_ove
                              "VALUES (?,?,?,?,?,?,?,?)", (case_id, file_id, rn, cell, lat, lon, addr, "from CDR"))
     extra = {"targets": [t for t, _ in targets.most_common()],
              "date_range": [N.fmt_ts(min_ts) if min_ts else None, N.fmt_ts(max_ts) if max_ts else None]}
+    if overlap:
+        extra["overlap_with"] = [{"file": f, "records": n} for f, n in overlap.most_common()]
     if len(targets) > 1:
         rep.warn("multiple_targets", 0, f"File contains {len(targets)} target numbers: " + ", ".join(list(targets)[:5]))
     return {"imported": len(out), "targets": extra["targets"], "extra": extra}
+
+
+def _import_tdump(case_id, file_id, data, idx, header_row, rep: Report, _target):
+    has_target = "target_number" in idx
+    existing: dict = {}
+    for e in db.query("SELECT a_party, b_party, ts, direction, duration FROM tdump WHERE case_id=?", (case_id,)):
+        existing[(e["a_party"], e["b_party"], e["ts"], e["direction"], e["duration"])] = 1
+    out, seen = [], set()
+    a_parties: Counter = Counter()
+    cells: Counter = Counter()
+    imeis = set()
+    min_ts = max_ts = None
+    for i, r in enumerate(data):
+        if not _is_data_row(r):
+            continue
+        rn = _file_row(header_row, i)
+        ts = N.parse_datetime(_get(r, idx, "datetime"), _get(r, idx, "date"), _get(r, idx, "time"))
+        if ts is None:
+            rep.reject("Missing or invalid date/time", rn)
+            continue
+        raw_dir = _get(r, idx, "call_type")
+        direction = N.norm_direction(raw_dir)
+        service = N.norm_service(raw_dir, _get(r, idx, "service"))
+        if has_target:
+            a, ak = N.norm_number(_get(r, idx, "target_number"))
+            b, bk = N.norm_number(_get(r, idx, "other_number") or (_get(r, idx, "called_number") if direction != "IN" else _get(r, idx, "calling_number")))
+        else:  # calling/called columns: the A party is the one on this site
+            c1, k1 = N.norm_number(_get(r, idx, "calling_number"))
+            c2, k2 = N.norm_number(_get(r, idx, "called_number"))
+            (a, ak), (b, bk) = ((c2, k2), (c1, k1)) if direction == "IN" else ((c1, k1), (c2, k2))
+        if ak not in ("mobile", "landline"):
+            rep.reject("Missing or invalid A-party (subscriber on site) number", rn)
+            continue
+        if bk == "invalid":
+            rep.warn("malformed_b_party", rn, "Malformed B-party number - kept, excluded from link analysis.")
+        dur = N.parse_duration(_get(r, idx, "duration")) if "duration" in idx else None
+        if dur is not None and dur < 0:
+            rep.warn("negative_duration", rn, "Negative duration - stored as empty.")
+            dur = None
+        cell = N.norm_cell(_get(r, idx, "cell_first"))
+        imei = "".join(ch for ch in N.clean(_get(r, idx, "imei")) if ch.isdigit())
+        key = (a, b or None, N.fmt_ts(ts), direction, dur)
+        if key in seen:
+            rep.warn("duplicate", rn, "Exact duplicate record - not imported again.")
+            continue
+        if key in existing:
+            rep.warn("cross_file_duplicate", rn, "Record already present in another tower dump of this case (overlapping "
+                                                 "dumps) - not imported again.")
+            continue
+        seen.add(key)
+        a_parties[a] += 1
+        if cell:
+            cells[cell] += 1
+        if imei:
+            imeis.add(imei)
+        min_ts = ts if min_ts is None or ts < min_ts else min_ts
+        max_ts = ts if max_ts is None or ts > max_ts else max_ts
+        out.append((case_id, file_id, rn, a, b or None, 1 if bk in ("mobile", "landline") else 0, direction, service,
+                    N.fmt_ts(ts), dur, cell or None, imei or None, N.clean(_get(r, idx, "imsi")) or None,
+                    N.clean(_get(r, idx, "roaming")) or None, N.clean(_get(r, idx, "address")) or None))
+    with db.tx() as conn:
+        conn.executemany(
+            "INSERT INTO tdump (case_id, file_id, row_no, a_party, b_party, b_valid, direction, service, ts, duration, cell_id, "
+            "imei, imsi, roaming, address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", out)
+    extra = {"date_range": [N.fmt_ts(min_ts) if min_ts else None, N.fmt_ts(max_ts) if max_ts else None],
+             "dump": {"unique_numbers": len(a_parties), "unique_imeis": len(imeis),
+                      "cells": [{"cell_id": c, "records": n} for c, n in cells.most_common(10)]}}
+    return {"imported": len(out), "targets": [], "extra": extra}
 
 
 def _import_ipdr(case_id, file_id, data, idx, header_row, rep: Report, _target):

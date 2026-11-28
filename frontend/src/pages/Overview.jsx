@@ -26,7 +26,11 @@ export default function Overview({ ctx }) {
       </Card>
     )
   }
-  const showEvidence = (h) => ctx.nav('records', { ids: h.evidence.filter((e) => e.kind === 'cdr').map((e) => e.id) })
+  const showEvidence = (h) => {
+    const td = h.evidence.filter((e) => e.kind === 'tdump')
+    if (td.length) return ctx.nav('records', { kind: 'tdump', ids: td.map((e) => e.id) })
+    ctx.nav('records', { ids: h.evidence.filter((e) => e.kind === 'cdr').map((e) => e.id) })
+  }
 
   return (
     <div className="col" style={{ gap: 14 }}>
@@ -34,7 +38,7 @@ export default function Overview({ ctx }) {
       <div className="grid g4">
         <Stat label="CDR records" value={d.counts.cdr} sub={`${d.targets.length} target CDR(s)`} />
         <Stat label="IPDR sessions" value={d.counts.ipdr} />
-        <Stat label="Cell sites" value={d.counts.towers} />
+        {d.counts.tdump ? <Stat label="Tower-dump records" value={d.counts.tdump} sub={`${d.counts.towers} cell sites with coordinates`} /> : <Stat label="Cell sites" value={d.counts.towers} />}
         <Stat label="Auto-detected patterns" value={d.highlights.length} sub="leads for verification" />
       </div>
 

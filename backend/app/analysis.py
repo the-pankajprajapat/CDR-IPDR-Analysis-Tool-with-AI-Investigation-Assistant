@@ -76,6 +76,11 @@ class Ctx:
                     "direction": r["direction"], "service": r["service"], "duration": r["duration"],
                     "cell": r.get("cell_first"), "imei": r.get("imei"), "imsi": r.get("imsi"),
                     "address": r.get("address")}
+        if kind == "tdump":
+            return {"kind": "tdump", "id": r["id"], "file": self.files.get(r["file_id"], "?"), "file_id": r["file_id"],
+                    "row": r["row_no"], "target": r["a_party"], "other": r["b_party"], "ts": r["ts"],
+                    "direction": r["direction"], "service": r["service"], "duration": r["duration"],
+                    "cell": r.get("cell_id"), "imei": r.get("imei"), "imsi": r.get("imsi"), "address": r.get("address")}
         return {"kind": "ipdr", "id": r["id"], "file": self.files.get(r["file_id"], "?"), "file_id": r["file_id"],
                 "row": r["row_no"], "msisdn": r["msisdn"], "ts": r["start_ts"], "end": r["end_ts"],
                 "public_ip": r["public_ip"], "public_port": r["public_port"], "dest_ip": r["dest_ip"],
@@ -700,9 +705,26 @@ def overview(case_id: int) -> dict:
                                "title": f"Night activity: {s['display']}",
                                "detail": f"{s['night_pct']}% of communications ({s['night_records']}) between 22:00 and 06:00.",
                                "question": f"Show night activity of {s['target']}", "evidence": []})
+    from . import towerdump
+    if towerdump.has_dumps(case_id):
+        td = towerdump.analyse(case_id, limit=5)
+        for l in td["case_links"][:3]:
+            highlights.append({"type": "towerdump", "severity": "high",
+                               "title": f"Tower dump: {l['label']} linked to the case",
+                               "detail": "; ".join(x["text"] for x in l["reasons"]) + f" - seen in {l['dump_count']} dump(s), "
+                                         f"{l['first']} → {l['last']}.",
+                               "question": f"Was {l['number']} in the tower dumps?", "evidence": l["evidence"]})
+        if td["multi_dump"]:
+            top = td["multi_dump"][:3]
+            highlights.append({"type": "towerdump", "severity": "medium",
+                               "title": f"{td['multi_dump_total']} number(s) present in 2 or more tower dumps",
+                               "detail": "; ".join(f"{m['label']} ({m['dump_count']} dumps)" for m in top),
+                               "question": "Which numbers appear in multiple tower dumps?",
+                               "evidence": [e for m in top for e in m["evidence"][:2]]})
     files = db.query("SELECT id, filename, kind, profile, rows_total, rows_imported, rows_rejected, target_number, "
                      "sha256, uploaded_at FROM files WHERE case_id=? ORDER BY id", (case_id,))
     counts = db.query_one("SELECT (SELECT COUNT(*) FROM cdr WHERE case_id=?) cdr, (SELECT COUNT(*) FROM ipdr WHERE case_id=?) ipdr, "
-                          "(SELECT COUNT(*) FROM towers WHERE case_id=?) towers", (case_id, case_id, case_id))
+                          "(SELECT COUNT(*) FROM towers WHERE case_id=?) towers, (SELECT COUNT(*) FROM tdump WHERE case_id=?) tdump",
+                          (case_id, case_id, case_id, case_id))
     return {"targets": summaries, "highlights": highlights, "files": files, "counts": counts,
             "suspects": list(ctx.suspects.values())}

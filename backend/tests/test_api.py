@@ -166,3 +166,85 @@ def test_reports(client, io_h, case_id):
     assert r.status_code == 200 and r.content[:4] == b"%PDF"
     r = client.get(f"/api/cases/{case_id}/report.xlsx", headers=io_h)
     assert r.status_code == 200 and r.content[:2] == b"PK"
+
+
+LEA_CSV = (
+    "Ticket Number :,TKT-0001\n"
+    "Input Value :,'919900011122\n"
+    "Date Range :,01/09/2026 - 02/09/2026\n"
+    "Total Records :,5\n"
+    "Subscriber Name :,SYNTHETIC PERSON\n"
+    "\n"
+    "Target / A Party Number,Call Type (In/Out),Type of Connection,B Party Number,LRN Called No,Call Date,Call Time,"
+    "Call Duration,First BTS Location-Address,First Cell ID,Last Cell ID,SMS Center Number,Service Type (Voice/SMS),IMEI,IMSI,"
+    "Roaming Circle Name\n"
+    "'919900011122,out,PREPAID,'919900033344,'1234,01/09/2026,10:00:00,65,Test Road Jaipur,'40586838A9H56,'40586838A9H56,,Voice,"
+    "'866179602982907,'404701234567890,RJ\n"
+    "'919900011122,IN,PREPAID,'AX-EBILLS-T,,01/09/2026,11:00:00,,Test Road Jaipur,'40586838A9H56,'40586838A9H56,"
+    "'917000012345,A2P,'866179602982907,'404701234567890,RJ\n"
+    "'919900011122,in,PREPAID,'AD-549876-S,,01/09/2026,12:00:00,,,,,'917000012345,A2P,'866179602982907,'404701234567890,RJ\n"
+    "'919900011122,OUT,PREPAID,'919900033344,,02/09/2026,09:30:00,,Test Road Jaipur,'40586838A9H56,'40586838A9H56,"
+    "'917000012345,P2P,'866179602982907,'404701234567890,RJ\n"
+    "'919900011122,IN,PREPAID,'919900055566,,02/09/2026,23:15:00,120,Test Road Jaipur,'40586838A9H56,'40586838A9H56,,Voice,"
+    "'866179602982907,'404701234567890,RJ\n"
+    "Disclaimer : This is system generated data\n"
+)
+
+
+def test_lea_portal_format(client, io_h, tmp_path):
+    cid = client.post("/api/cases", json={"name": "LEA format"}, headers=io_h).json()["id"]
+    path = tmp_path / "LEA_test_9900011122.csv"
+    path.write_text(LEA_CSV)
+    with open(path, "rb") as f:
+        p = client.post(f"/api/cases/{cid}/upload", files={"file": (path.name, f)}, headers=io_h).json()
+    assert p["kind"] == "cdr" and p["profile"].startswith("LEA portal")
+    assert p["file_info"]["input_type"] == "MSISDN" and p["file_info"]["total_records"] == 5
+    assert "LRN Called No" not in p["mapping"] and "SMS Center Number" not in p["mapping"]
+    body = {"token": p["token"], "filename": path.name, "kind": p["kind"], "mapping": p["mapping"], "header_row": p["header_row"],
+            "profile": p["profile"]}
+    rep = client.post(f"/api/cases/{cid}/import", json=body, headers=io_h).json()
+    assert rep["rows_total"] == 5 and rep["rows_imported"] == 5 and rep["rows_rejected"] == 0   # footer is not a data row
+    assert rep["targets"] == ["9900011122"]
+    types = {w["type"] for w in rep["warnings"]}
+    assert "footer_lines" in types and "non_standard_number" in types and "record_count_mismatch" not in types
+    assert "missing_duration" not in types                      # SMS rows have no duration by design
+    rows = client.get(f"/api/cases/{cid}/records", params={"page_size": 10}, headers=io_h).json()["rows"]
+    assert {r["service"] for r in rows} == {"VOICE", "SMS"}
+    assert {r["cell_first"] for r in rows if r["cell_first"]} == {"40586838A9H56"}   # apostrophe stripped
+    assert {r["other"] for r in rows if not r["other_valid"]} == {"AX-EBILLS-T", "AD-549876-S"}
+
+
+def test_tower_dump(client, io_h, case_id):
+    for f in ("tower_dump_johari_bazaar_operatorA.csv", "tower_dump_kishangarh_operatorA.csv"):
+        p, rep = upload_and_import(client, io_h, case_id, f)
+        assert p["kind"] == "towerdump" and rep["rows_rejected"] == 0 and rep["dump"]["unique_numbers"] > 50
+    td = client.get(f"/api/cases/{case_id}/towerdump", headers=io_h).json()
+    assert len(td["dumps"]) == 2
+    multi = {m["number"] for m in td["multi_dump"]}
+    assert {"9829012345", "9636201457"} <= multi            # S1 and the synthetic "lookout" are on both sites
+    links = {l["number"]: {x["type"] for x in l["reasons"]} for l in td["case_links"]}
+    assert "suspect" in links["9829012345"] and "called_contact" in links["9636201457"]
+    ev = td["case_links"][0]["evidence"][0]
+    assert ev["kind"] == "tdump" and ev["file"].startswith("tower_dump") and ev["row"] > 9
+    r = client.post(f"/api/cases/{case_id}/assistant", json={"question": "Which numbers appear in multiple tower dumps?"},
+                    headers=io_h).json()
+    assert r["intent"] == "towerdump" and r["supported"] and r["evidence"]
+    r = client.post(f"/api/cases/{case_id}/assistant", json={"question": "Was 9000000001 present at the scene?"}, headers=io_h).json()
+    assert "does not appear" in r["bullets"][0]["text"]
+    recs = client.get(f"/api/cases/{case_id}/records", params={"kind": "tdump", "target": "9636201457"}, headers=io_h).json()
+    assert recs["total"] >= 4
+
+
+def test_old_database_is_migrated(tmp_path):
+    import sqlite3
+    old = tmp_path / "old.sqlite3"
+    conn = sqlite3.connect(old)
+    conn.executescript("CREATE TABLE cases (id INTEGER PRIMARY KEY);"
+                       "CREATE TABLE files (id INTEGER PRIMARY KEY, case_id INTEGER REFERENCES cases(id) ON DELETE CASCADE, "
+                       "kind TEXT NOT NULL CHECK (kind IN ('cdr','ipdr','tower')));"
+                       "INSERT INTO cases VALUES (1); INSERT INTO files VALUES (1, 1, 'cdr');")
+    conn.commit()
+    db._migrate(conn)
+    conn.execute("INSERT INTO files VALUES (2, 1, 'towerdump')")
+    assert conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 2
+    conn.close()
