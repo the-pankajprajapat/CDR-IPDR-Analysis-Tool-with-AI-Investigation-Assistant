@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Node / build
+node_modules/
+frontend/dist/
+
+# Runtime data (SQLite DB, uploads) – never commit case data
+backend/data/
+*.db
+*.sqlite3
+uploads/
+
+.env
+.DS_Store

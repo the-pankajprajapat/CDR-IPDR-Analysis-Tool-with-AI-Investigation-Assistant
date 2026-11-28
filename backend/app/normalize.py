@@ -1,0 +1,198 @@
+"""Value-level normalisation for telecom records."""
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta
+
+SENDER_ID_RE = re.compile(r"^[A-Z]{2}-[A-Z0-9]{3,9}$")
+
+DT_FORMATS = [
+    "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M:%S",
+    "%d/%m/%Y %H:%M:%S", "%d-%m-%Y %H:%M:%S", "%d.%m.%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d-%m-%Y %H:%M",
+    "%d-%b-%Y %H:%M:%S", "%d-%b-%y %H:%M:%S", "%d %b %Y %H:%M:%S", "%d/%m/%y %H:%M:%S", "%d-%m-%y %H:%M:%S",
+    "%Y%m%d%H%M%S", "%d/%m/%Y %I:%M:%S %p", "%d-%m-%Y %I:%M:%S %p", "%Y-%m-%d %I:%M:%S %p",
+]
+DATE_FORMATS = ["%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%d.%m.%Y", "%d-%b-%Y", "%d-%b-%y", "%d %b %Y", "%d/%m/%y",
+                "%d-%m-%y", "%Y/%m/%d", "%Y%m%d"]
+TIME_FORMATS = ["%H:%M:%S", "%H:%M", "%I:%M:%S %p", "%I:%M %p", "%H%M%S"]
+
+
+def clean(v) -> str:
+    if v is None:
+        return ""
+    s = str(v).strip()
+    if s.lower() in ("nan", "none", "null", "n/a", "na", "-", "--", "nil"):
+        return ""
+    if re.fullmatch(r"\d+\.0", s):  # numbers read from Excel as floats
+        s = s[:-2]
+    return s
+
+
+def norm_number(v) -> tuple[str, str]:
+    """Return (normalised, kind) where kind in mobile|landline|sender_id|short_code|international|invalid|empty."""
+    s = clean(v)
+    if not s:
+        return "", "empty"
+    up = s.upper().replace(" ", "")
+    if SENDER_ID_RE.match(up) or (re.fullmatch(r"[A-Z]{4,11}", up) is not None):
+        return up, "sender_id"
+    if re.search(r"[A-Za-z]", s):
+        return s, "invalid"
+    digits = re.sub(r"\D", "", s)
+    if s.startswith("+") and not digits.startswith("91"):
+        return "+" + digits, "international"
+    if digits.startswith("0091"):
+        digits = digits[4:]
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    if len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    if len(digits) == 10:
+        return digits, "mobile" if digits[0] in "6789" else "landline"
+    if 3 <= len(digits) <= 6:
+        return digits, "short_code"
+    if len(digits) > 12:
+        return digits, "international"
+    return digits, "invalid"
+
+
+def _excel_serial(s: str):
+    try:
+        f = float(s)
+    except ValueError:
+        return None
+    if 20000 < f < 80000:
+        return datetime(1899, 12, 30) + timedelta(days=f)
+    return None
+
+
+def parse_datetime(dt_val=None, date_val=None, time_val=None) -> datetime | None:
+    dt_s = clean(dt_val)
+    if dt_s:
+        dt_s = re.sub(r"\.\d+$", "", dt_s)  # drop fractional seconds
+        for f in DT_FORMATS:
+            try:
+                return datetime.strptime(dt_s, f)
+            except ValueError:
+                pass
+        for f in DATE_FORMATS:
+            try:
+                return datetime.strptime(dt_s, f)
+            except ValueError:
+                pass
+        return _excel_serial(dt_s)
+    d_s, t_s = clean(date_val), clean(time_val)
+    if not d_s:
+        return None
+    d_s = re.sub(r" 00:00:00$", "", d_s)
+    d = None
+    for f in DATE_FORMATS:
+        try:
+            d = datetime.strptime(d_s, f)
+            break
+        except ValueError:
+            pass
+    if d is None:
+        d = _excel_serial(d_s)
+        if d is None:
+            # maybe the "date" column actually holds a full timestamp
+            for f in DT_FORMATS:
+                try:
+                    return datetime.strptime(d_s, f)
+                except ValueError:
+                    pass
+            return None
+    if not t_s:
+        return d
+    t_s = re.sub(r"\.\d+$", "", t_s)
+    if re.fullmatch(r"0?\.\d+", t_s):  # Excel fraction of day
+        return d + timedelta(seconds=round(float(t_s) * 86400))
+    for f in TIME_FORMATS:
+        try:
+            t = datetime.strptime(t_s, f)
+            return d.replace(hour=t.hour, minute=t.minute, second=t.second)
+        except ValueError:
+            pass
+    m = re.search(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", t_s)
+    if m:
+        return d.replace(hour=int(m.group(1)) % 24, minute=int(m.group(2)), second=int(m.group(3) or 0))
+    return None
+
+
+def parse_duration(v) -> int | None:
+    s = clean(v)
+    if not s:
+        return None
+    if re.fullmatch(r"-?\d+(\.\d+)?", s):
+        return int(round(float(s)))
+    m = re.fullmatch(r"(\d+):(\d{1,2}):(\d{1,2})", s)
+    if m:
+        return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+    m = re.fullmatch(r"(\d+):(\d{1,2})", s)
+    if m:
+        return int(m.group(1)) * 60 + int(m.group(2))
+    m = re.fullmatch(r"(?:(\d+)\s*h)?\s*(?:(\d+)\s*m(?:in)?)?\s*(?:(\d+)\s*s(?:ec)?)?", s.lower())
+    if m and any(m.groups()):
+        return int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + int(m.group(3) or 0)
+    return None
+
+
+IN_TOKENS = ("in", "incoming", "mtc", "mt", "terminating", "terminated", "sms-mt", "smt", "sms in", "incoming sms",
+             "inc", "received", "mt-sms", "sms_mt", "a_in", "call_in", "voice_in")
+OUT_TOKENS = ("out", "outgoing", "moc", "mo", "originating", "originated", "sms-mo", "smo", "sms out", "outgoing sms",
+              "og", "dialled", "mo-sms", "sms_mo", "call_out", "voice_out")
+
+
+def norm_direction(v) -> str | None:
+    s = clean(v).lower()
+    if not s:
+        return None
+    if s in IN_TOKENS or s.startswith(("incom", "mtc", "mt ", "mt-", "mt_")) or s.endswith(("_in", "-mt", " in", " mt")):
+        return "IN"
+    if s in OUT_TOKENS or s.startswith(("outg", "moc", "mo ", "mo-", "mo_")) or s.endswith(("_out", "-mo", " out", " mo")):
+        return "OUT"
+    return None
+
+
+def norm_service(call_type_val=None, service_val=None) -> str:
+    s = (clean(service_val) + " " + clean(call_type_val)).lower()
+    if "sms" in s or s.strip() in ("smt", "smo") or " smt" in s or " smo" in s:
+        return "SMS"
+    if any(k in s for k in ("gprs", "data", "internet", "volte data")):
+        return "DATA"
+    return "VOICE"
+
+
+def norm_cell(v) -> str:
+    s = clean(v).upper().replace(" ", "")
+    return s
+
+
+def norm_ip(v) -> str:
+    s = clean(v)
+    m = re.match(r"^\s*(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?", s)
+    return m.group(1) if m else s
+
+
+def to_int(v) -> int | None:
+    s = clean(v)
+    if not s:
+        return None
+    try:
+        return int(float(s))
+    except ValueError:
+        return None
+
+
+def to_float(v) -> float | None:
+    s = clean(v)
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def fmt_ts(d: datetime) -> str:
+    return d.strftime("%Y-%m-%d %H:%M:%S")
