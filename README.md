@@ -25,6 +25,15 @@ cd ../backend && .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
 # UI development with hot reload (proxies /api to :8000):  cd frontend && npm run dev   → http://localhost:5173
 ```
 
+### Running from VS Code
+
+Open the project folder in VS Code (**File → Open Folder…**) and install the recommended extensions when prompted. Then:
+
+- **Run the app:** press **Ctrl+Shift+B**, or go to **Terminal → Run Task… → Start app**.
+- **Debug the backend:** go to **Run and Debug → "Backend: FastAPI (debug)"**. Run "Start app" once first.
+- **Run the tests:** go to **Terminal → Run Task… → Run backend tests**.
+- **Work on the UI with live reload:** run the task **"Frontend dev server"**, then open http://localhost:5173.
+
 Open the app, sign in with one of the demo accounts below, and click **"▶ Load synthetic demo case"**. This imports the five files from `sample_data/`. You can also create an empty case and upload the files yourself under **Import data**.
 
 | Account | Password | Role | Can do |

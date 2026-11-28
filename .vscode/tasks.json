@@ -1,0 +1,41 @@
+{
+  // Terminal > Run Task...  (or Ctrl+Shift+B for "Start app")
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Start app",
+      "detail": "Install dependencies, build the UI and serve everything on http://localhost:8000",
+      "type": "shell",
+      "command": "bash start.sh",
+      "windows": { "command": ".\\start.bat" },
+      "group": { "kind": "build", "isDefault": true },
+      "presentation": { "panel": "dedicated", "focus": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "Run backend tests",
+      "type": "shell",
+      "command": ".venv/bin/python -m pytest -q tests",
+      "windows": { "command": ".venv\\Scripts\\python.exe -m pytest -q tests" },
+      "options": { "cwd": "${workspaceFolder}/backend" },
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "Frontend dev server (hot reload, port 5173)",
+      "detail": "Needs the backend running on port 8000 (Start app or the debugger)",
+      "type": "shell",
+      "command": "npm run dev",
+      "options": { "cwd": "${workspaceFolder}/frontend" },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Build frontend",
+      "type": "shell",
+      "command": "npm run build",
+      "options": { "cwd": "${workspaceFolder}/frontend" },
+      "problemMatcher": []
+    }
+  ]
+}
