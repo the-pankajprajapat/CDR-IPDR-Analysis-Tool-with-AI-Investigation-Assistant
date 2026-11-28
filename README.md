@@ -27,6 +27,15 @@ cd ../backend && .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
 # UI development with hot reload (proxies /api to :8000):  cd frontend && npm run dev   → http://localhost:5173
 ```
 
+### First use in 4 steps
+
+1. Open http://localhost:8000 and sign in (for example `io.sharma` / `Investigator@123`).
+2. **Drop your files on the start page.** CDR, IPDR, tower-dump and cell-site files (CSV or Excel) can go in together. There is no need to create a case first.
+3. Click **Analyse**. The tool creates a case and works out each file's type and columns. It imports every row, adds each CDR number as a suspect (S1, S2…) and opens the case dashboard.
+4. Use the dashboard's **Next steps**, the left menu (Contacts, Network, Common numbers, Map, IMEI/SIM, Tower dump, IPDR) or **Ask the AI assistant**. You can drop more files anywhere in an open case at any time.
+
+If a file's columns cannot be recognised, that file shows **Check columns**. Map the columns once and they can be saved as a new operator profile. Officers who want to review the mapping for every file can tick **Check columns before importing (advanced)** on the *Add / manage files* page.
+
 ### Running from VS Code
 
 Open the project folder in VS Code (**File → Open Folder…**) and install the recommended extensions when prompted. Then:
@@ -52,10 +61,10 @@ Run the backend tests with `cd backend && .venv/bin/python -m pytest -q tests`.
 
 ## Features
 
-### 1. Import & normalisation (Import data)
+### 1. Import & normalisation (start page / Add files)
 - **Formats:** CSV, TSV, TXT, XLSX and XLS. The sample covers three different CDR layouts (Operator A CSV, Operator B CSV with `91`-prefixed numbers, and Operator C Excel with title rows above the header), one IPDR file and a cell-tower list.
 - **Detection:** the header row and record type (CDR, IPDR, cell-site list or tower dump) are detected automatically. Metadata lines above the header (ticket no., input value, subscriber details, *Total Records*) are read and shown in the report, and footer lines such as *Disclaimer* are skipped. Each file is matched to a built-in **operator mapping profile**. If no profile matches, columns are auto-mapped by name.
-- **Review before import:** the investigator can correct the mapping in the UI and save it as a new operator profile.
+- **One-step import:** files dropped on the start page or into a case are detected and imported straight away, and the number in each CDR is added as a suspect. A file is held for column review only when required columns are missing. Officers can switch to *Check columns before importing* to correct any mapping and save it as a new operator profile.
 - **Normalisation:**
   - phone numbers (`+91`/`91`/`0` prefixes removed, short codes and sender IDs flagged)
   - common Indian and ISO date/time formats (separate or combined date and time columns), durations (seconds, `HH:MM:SS`, `2m 5s`)
@@ -112,7 +121,7 @@ Run the backend tests with `cd backend && .venv/bin/python -m pytest -q tests`.
 
 ## Using your own (synthetic) files
 
-Create a case, open **Import data** and drop a file. Check the detected **record type** and **column mapping**, then click **Validate & import** and read the validation report.
+Drop the files on the start page, or on any page of an open case. Each file's record type and columns are detected and the file is imported straight away. Click **Details** next to a file to read its validation report. The table below shows the minimum columns each type needs. If a file lacks them, it stops at **Check columns** so you can map them by hand.
 
 | You have | Record type to choose | Minimum columns | What it unlocks |
 |---|---|---|---|

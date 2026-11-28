@@ -8,6 +8,7 @@ import Workspace from './pages/Workspace.jsx'
 export default function App() {
   const [user, setUser] = useState(null)
   const [checking, setChecking] = useState(true)
+  const [startTab, setStartTab] = useState(null)
   const [caseId, setCaseId] = useState(() => Number(new URLSearchParams(location.hash.slice(1)).get('case')) || null)
 
   useEffect(() => {
@@ -27,8 +28,8 @@ export default function App() {
   return (
     <ToastProvider>
       {!user ? <Login onLogin={(u) => setUser(u)} />
-        : caseId ? <Workspace user={user} caseId={caseId} onExit={() => setCaseId(null)} onLogout={logout} />
-          : <Cases user={user} onOpen={setCaseId} onLogout={logout} />}
+        : caseId ? <Workspace key={caseId} user={user} caseId={caseId} initialTab={startTab} onExit={() => { setCaseId(null); setStartTab(null) }} onLogout={logout} />
+          : <Cases user={user} onOpen={(id, tab) => { setStartTab(tab || null); setCaseId(id) }} onLogout={logout} />}
     </ToastProvider>
   )
 }
