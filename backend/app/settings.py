@@ -78,7 +78,7 @@ def mask(key: str | None) -> str | None:
 # ---------------------------------------------------------------------------
 LLM_PROVIDERS = {
     "off": {"label": "Off – built-in offline parser only", "url": "", "model": "", "needs_key": False},
-    "gemini": {"label": "Google Gemini (AI Studio key)", "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    "gemini": {"label": "Google Gemini (AI Studio key)", "url": "https://generativelanguage.googleapis.com/v1beta/models",
                "model": "gemini-3.8-flash", "needs_key": True},
     "openai": {"label": "OpenAI", "url": "https://api.openai.com/v1/chat/completions", "model": "gpt-4o-mini", "needs_key": True},
     "ollama": {"label": "Local model (Ollama on this computer)", "url": "http://127.0.0.1:11434/v1/chat/completions",
@@ -90,6 +90,9 @@ LLM_KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{8,256}$")
 
 def guess_provider(url: str) -> str:
     u = (url or "").lower()
+    # Recognize both the native Gemini API and its former OpenAI-compatible URL.
+    if "generativelanguage.googleapis.com" in u:
+        return "gemini"
     for p, c in LLM_PROVIDERS.items():
         if c["url"] and u.startswith(c["url"].rsplit("/chat/", 1)[0].lower()):
             return p
