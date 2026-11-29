@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
+import { addBasemap } from '../components/basemap.js'
 import { api } from '../api.js'
 import { useAsync, Card, Table, Loading, ErrorBox, Empty, Num, Stat } from '../components/ui.jsx'
 
@@ -15,7 +16,7 @@ function DumpMap({ dumps, focus, onClear }) {
     if (!el.current || map.current) return
     try {
       map.current = L.map(el.current).setView([26.5, 74.7], 10)
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '© OpenStreetMap contributors' }).addTo(map.current)
+      addBasemap(map.current)
       layer.current = L.layerGroup().addTo(map.current)
     } catch (e) { setErr(String(e.message || e)) }
     return () => { try { map.current?.remove() } catch { /* ignore */ } map.current = null }

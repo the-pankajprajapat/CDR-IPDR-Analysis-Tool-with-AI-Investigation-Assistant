@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet'
+import { addBasemap } from '../components/basemap.js'
 import { api } from '../api.js'
 import { useAsync, Card, Table, ErrorBox, Empty, COLORS } from '../components/ui.jsx'
 
@@ -47,7 +48,7 @@ export default function LocationPage({ ctx }) {
     if (!mapEl.current || map.current) return
     try {
       map.current = L.map(mapEl.current).setView([26.9, 75.8], 11)
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '© OpenStreetMap contributors' }).addTo(map.current)
+      addBasemap(map.current)
       layer.current = L.layerGroup().addTo(map.current)
     } catch (err) { setMapErr(String(err.message || err)) }
     return () => { try { map.current?.remove() } catch { /* ignore */ } map.current = null }
