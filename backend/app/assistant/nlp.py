@@ -262,6 +262,7 @@ INTENT_RULES = [
     ("colocation", r"\b(together|co-?locat\w*|same (location|tower|place|area|site)|meet|met|meeting|near each other|nearby each other)\b"),
     ("common", r"\b(common|shared|mutual|in common|both (called|contacted)|link(s|ed)? between .* (and|&) .* (number|contact))\b"),
     ("gaps", r"\b(switch(ed)? off|switched-off|inactive|silent|gap|gaps|no activity|offline)\b"),
+    ("risk_rank", r"\b(most|least|more|less|highest|lowest|rank|ranking|compare)\b.{0,35}\b(suspicious|risky|risk|anomal\w*|suspect\w*)\b|\b(suspicious|risky|risk)\b.{0,35}\b(most|least|more|less|highest|lowest|rank|ranking)\b"),
     ("unusual", r"\b(unusual|suspicious|anomal\w*|strange|abnormal|pattern|patterns|odd)\b"),
     ("ip", r"\b(ip|ipdr|public ip|port|cgnat|nat)\b"),
     ("apps", r"\b(app|apps|application|whatsapp|telegram|internet|data usage|service usage|services|vpn|browsing|social media)\b"),
