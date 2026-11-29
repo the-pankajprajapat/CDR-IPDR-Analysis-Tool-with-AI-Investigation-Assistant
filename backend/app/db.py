@@ -100,7 +100,9 @@ CREATE TABLE IF NOT EXISTS cdr (
     roaming TEXT,
     lat REAL,
     lon REAL,
-    address TEXT
+    address TEXT,
+    loc_approx INTEGER NOT NULL DEFAULT 0,  -- 0 exact (cell-site list), 1 locality, 2 PIN-code area
+    loc_note TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_cdr_case_target_ts ON cdr(case_id, target, ts);
 CREATE INDEX IF NOT EXISTS ix_cdr_case_other ON cdr(case_id, other);
@@ -292,9 +294,20 @@ def _migrate(conn: sqlite3.Connection):
             conn.execute("PRAGMA foreign_keys=ON")
 
 
+def _add_columns(conn: sqlite3.Connection):
+    """Add columns introduced by newer versions to existing tables."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(cdr)")}
+    if cols and "loc_approx" not in cols:
+        conn.execute("ALTER TABLE cdr ADD COLUMN loc_approx INTEGER NOT NULL DEFAULT 0")
+    if cols and "loc_note" not in cols:
+        conn.execute("ALTER TABLE cdr ADD COLUMN loc_note TEXT")
+    conn.commit()
+
+
 def init_db():
     os.makedirs(UPLOAD_DIR, exist_ok=True)
     with _lock:
         _migrate(get_conn())
+        _add_columns(get_conn())
     with tx() as conn:
         conn.executescript(SCHEMA)

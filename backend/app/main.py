@@ -19,6 +19,7 @@ from .assistant import engine, llm
 @asynccontextmanager
 async def lifespan(_app):
     db.init_db()
+    importer.backfill_locations()
     from .seed import ensure_default_users
     ensure_default_users()
     yield
@@ -592,6 +593,11 @@ def api_network(cid: int = Depends(_case), targets: str | None = None, min_weigh
 @app.get("/api/cases/{cid}/location")
 def api_location(cid: int = Depends(_case), target: str = Query(...), start: str | None = None, end: str | None = None):
     return A.location_timeline(cid, target, start, end)
+
+
+@app.get("/api/cases/{cid}/locations")
+def api_locations(cid: int = Depends(_case), targets: str | None = None, start: str | None = None, end: str | None = None):
+    return A.location_all(cid, _list(targets), start, end)
 
 
 @app.get("/api/cases/{cid}/colocation")

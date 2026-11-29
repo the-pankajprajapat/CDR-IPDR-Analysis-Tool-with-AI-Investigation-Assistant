@@ -278,3 +278,24 @@ label.field.inline { flex-direction: row; align-items: center; gap: 6px; }
 .step:hover:not(:disabled) { background: var(--accent-soft); }
 .step.done { border-color: #b9e8ca; color: #14532d; cursor: default; opacity: .8; }
 .step.done span { background: var(--green-soft); color: var(--green); }
+
+/* ===================================================================== combined location map */
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: #f8fafc; }
+.seg button { border: 0; background: transparent; padding: 7px 13px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button.on { background: var(--navy); color: #fff; }
+.num-chip { display: inline-flex; align-items: center; gap: 6px; border: 1.5px solid var(--line); background: #fff; border-radius: 999px; padding: 4px 11px 4px 7px; font-size: 12.5px; color: var(--muted); opacity: .65; }
+.num-chip i { width: 12px; height: 12px; border-radius: 50%; background: var(--c); }
+.num-chip small { color: var(--muted); font-size: 11px; }
+.num-chip.on { border-color: var(--c); color: var(--ink); opacity: 1; background: color-mix(in srgb, var(--c) 9%, #fff); font-weight: 600; }
+.map-wrap { position: relative; }
+.map-wrap .map { height: 540px; }
+.map-loading { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 500; background: #fff; border-radius: 999px; padding: 4px 12px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
+.map-legend { position: absolute; bottom: 22px; left: 10px; z-index: 500; background: rgba(255,255,255,.95); border-radius: 8px; padding: 7px 10px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.15); display: flex; flex-direction: column; gap: 3px; max-width: 260px; }
+.map-legend i { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+.map-legend i.multi { background: conic-gradient(#2563eb 0 120deg, #dc2626 120deg 240deg, #16a34a 240deg); }
+.map-legend i.dashed { border: 2px dashed #64748b; background: transparent; width: 9px; height: 9px; }
+.multi-pin { border-radius: 50%; display: grid; place-items: center; border: 2px solid #fff; box-shadow: 0 1px 5px rgba(0,0,0,.45); opacity: .92; }
+.multi-pin span { background: #fff; color: #0f172a; border-radius: 50%; width: 17px; height: 17px; display: grid; place-items: center; font: 700 11px/1 system-ui, sans-serif; }
+.multi-pin.approx { border: 2px dashed #fff; }
+.flag-pin { background: #dc2626; color: #fff; border-radius: 50%; width: 22px; height: 22px; display: grid; place-items: center; font-weight: 700; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); }

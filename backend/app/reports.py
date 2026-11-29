@@ -146,7 +146,7 @@ def build_pdf(case_id: int, user: dict) -> bytes:
                         [[x["cell"], x["address"] or "-", x["count"], x["days"], x["night"], x["first"], x["last"]] for x in tw]))
     st.append(Spacer(1, 4))
     st.append(table(["Targets", "From", "To", "Area", "Min distance km", "Evidence"],
-                    [[f"{e['a_label']} & {e['b_label']}", e["start"], e["end"], e["place"], e["min_km"],
+                    [[f"{e['a_label']} & {e['b_label']}", e["start"], e["end"], e["place"], "approx." if e.get("approx") else e["min_km"],
                       "; ".join(_ref(x) for x in e["evidence"][:3])] for e in d["coloc"]]))
 
     st.append(P("8. Device (IMEI / IMSI) changes", H2))
@@ -257,7 +257,7 @@ def build_xlsx(case_id: int, user: dict) -> bytes:
     sheet("Suspect links", ["A", "B", "Communications", "Night", "Talk time (s)", "First", "Last"],
           [[l["a_label"], l["b_label"], l["communications"], l["night"], l["duration"], l["first"], l["last"]] for l in d["common"]["links"]])
     sheet("Co-location", ["A", "B", "From", "To", "Area", "Min km", "Evidence"],
-          [[e["a_label"], e["b_label"], e["start"], e["end"], e["place"], e["min_km"], "; ".join(_ref(x) for x in e["evidence"][:6])] for e in d["coloc"]])
+          [[e["a_label"], e["b_label"], e["start"], e["end"], e["place"], "approx. (PIN/locality)" if e.get("approx") else e["min_km"], "; ".join(_ref(x) for x in e["evidence"][:6])] for e in d["coloc"]])
     sheet("Device changes", ["Target", "Type", "From", "To", "Last old", "First new", "Evidence"],
           [[x["target_label"], x["type"], x["from"], x["to"], x["last_old_ts"], x["ts"], "; ".join(_ref(e) for e in x["evidence"])] for x in d["dev"]["changes"]]
           + [[n["label"], "Shared IMEI", s["imei"], "", n["first"], n["last"], n["source"]] for s in d["dev"]["shared_imei"] for n in s["numbers"]])

@@ -283,3 +283,20 @@ def test_quick_import_dashboard_and_edit(client, io_h, tmp_path):
     an = login(client, "analyst", "Analyst@123")
     with open(path, "rb") as f:
         assert client.post(f"/api/cases/{cid}/quick-import", files={"file": (path.name, f)}, headers=an).status_code == 403
+
+
+def test_approx_location_from_pin_code(client, io_h, tmp_path):
+    from app import geo_pin
+    hit = geo_pin.locate("Plot No 1, Near Sanganer Thana, Sanganer, Jaipur, Rajasthan 302029")
+    assert hit and hit[2] == geo_pin.LOCALITY and abs(hit[0] - 26.81) < 0.1 and abs(hit[1] - 75.78) < 0.1
+    assert geo_pin.locate("Somewhere 110001")[2] == geo_pin.PIN
+    assert geo_pin.locate("no pin here") is None
+    cid = client.post("/api/cases", json={"name": "Map"}, headers=io_h).json()["id"]
+    path = tmp_path / "LEA_map_9900011122.csv"
+    path.write_text(LEA_CSV.replace("Test Road Jaipur", "Near Sanganer Thana Sanganer Jaipur Rajasthan 302029"))
+    with open(path, "rb") as f:
+        assert client.post(f"/api/cases/{cid}/quick-import", files={"file": (path.name, f)}, headers=io_h).json()["status"] == "imported"
+    d = client.get(f"/api/cases/{cid}/locations", headers=io_h).json()
+    assert d["targets"] and d["with_cell"] > 0
+    assert d["located"] == d["approx_located"] > 0  # no cell-site list -> approximate only
+    assert all(t["approx"] for t in d["targets"][0]["towers"] if t["lat"] is not None)
