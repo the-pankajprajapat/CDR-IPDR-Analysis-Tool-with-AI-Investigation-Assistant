@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from . import analysis as A
-from . import audit, auth, db, importer, mapping, normalize, reports, settings
+from . import audit, auth, db, filetype, importer, mapping, normalize, reports, settings
 from .assistant import engine, llm
 
 settings.load_dotenv()  # optional .env in the project root (MAPTILER_KEY, CDR_LLM_* ...)
@@ -30,7 +30,6 @@ async def lifespan(_app):
 
 app = FastAPI(title="CDR / IPDR Analysis Tool with AI Investigation Assistant", version="1.0.0", lifespan=lifespan)
 MAX_UPLOAD_MB = int(os.environ.get("CDR_MAX_UPLOAD_MB", "50"))
-ALLOWED_EXT = {".csv", ".txt", ".tsv", ".xlsx", ".xlsm", ".xls"}
 FRONTEND_DIST = os.environ.get("CDR_FRONTEND_DIST", os.path.join(os.path.dirname(__file__), "..", "..", "frontend", "dist"))
 
 
@@ -290,7 +289,7 @@ def dashboard(user=Depends(auth.current_user)):
               "assistant_query": "asked the assistant", "finding_create": "raised a finding", "finding_review": "reviewed a finding",
               "report_pdf": "downloaded the PDF report", "report_xlsx": "downloaded the Excel report",
               "demo_case_load": "loaded the demo case", "file_delete": "deleted a file", "finding_verified": "verified a finding",
-              "finding_rejected": "rejected a finding", "suspect_add": "added a suspect", "settings_update": "changed the settings"}
+              "finding_rejected": "rejected a finding", "suspect_add": "added a suspect", "archive_upload": "uploaded a ZIP archive", "settings_update": "changed the settings"}
     act = db.query(f"SELECT ts, username, action, case_id, details FROM audit_log WHERE case_id IN ({ph}) AND action IN "
                    f"({','.join('?' * len(labels))}) ORDER BY id DESC LIMIT 12", (*ids, *labels))
     for a in act:
@@ -408,14 +407,43 @@ def _pending_path(cid: int, token: str) -> str:
     return p
 
 
-async def _save_upload(cid: int, file: UploadFile) -> tuple[str, str, int]:
-    ext = os.path.splitext(file.filename or "")[1].lower()
-    if ext not in ALLOWED_EXT:
-        raise HTTPException(400, f"Unsupported file type '{ext}'. Allowed: {', '.join(sorted(ALLOWED_EXT))}")
+def _pending_dir(cid: int) -> str:
     folder = os.path.join(db.UPLOAD_DIR, str(cid), "pending")
     os.makedirs(folder, exist_ok=True)
-    token = secrets.token_urlsafe(18) + ext
-    path = os.path.join(folder, token)
+    return folder
+
+
+def _finalise(path: str) -> tuple[str, str]:
+    """Detect the real format from the content (extension is ignored), unpack .gz, and rename the stored file to
+    <token>.<real ext>. Unsupported files are deleted and reported with a plain-language reason."""
+    try:
+        fmt = filetype.sniff(path)
+        if fmt == "gzip":
+            filetype.unwrap_gzip(path, MAX_UPLOAD_MB << 22)
+            fmt = filetype.sniff(path)
+            if fmt == "gzip":
+                raise filetype.UnsupportedFile("The file is compressed twice – please unpack it first.")
+    except (filetype.UnsupportedFile, OSError, EOFError) as e:
+        if os.path.exists(path):
+            os.remove(path)
+        raise HTTPException(400, str(e) if isinstance(e, filetype.UnsupportedFile) else f"Could not read file: {e}")
+    new = os.path.splitext(path)[0] + "." + filetype.EXT[fmt]
+    os.replace(path, new)
+    os.chmod(new, 0o600)
+    return new, fmt
+
+
+def _store_bytes(cid: int, data: bytes) -> tuple[str, str, str]:
+    path = os.path.join(_pending_dir(cid), secrets.token_urlsafe(18) + ".bin")
+    with open(path, "wb") as f:
+        f.write(data)
+    path, fmt = _finalise(path)
+    return os.path.basename(path), path, fmt
+
+
+async def _save_upload(cid: int, file: UploadFile) -> tuple[str, str, int, str]:
+    """Save an upload of any extension; returns (token, path, size, detected format)."""
+    path = os.path.join(_pending_dir(cid), secrets.token_urlsafe(18) + ".bin")
     size = 0
     with open(path, "wb") as f:
         while chunk := await file.read(1 << 20):
@@ -425,13 +453,18 @@ async def _save_upload(cid: int, file: UploadFile) -> tuple[str, str, int]:
                 os.remove(path)
                 raise HTTPException(413, f"File larger than {MAX_UPLOAD_MB} MB")
             f.write(chunk)
-    os.chmod(path, 0o600)
-    return token, path, size
+    path, fmt = _finalise(path)
+    return os.path.basename(path), path, size, fmt
 
 
-def _preview_or_400(path: str) -> dict:
+def _display_name(filename: str | None) -> str:
+    name = os.path.basename(filename or "upload")
+    return name[:-3] if name.lower().endswith(".gz") and len(name) > 3 else name
+
+
+def _preview_or_400(path: str, filename: str | None = None) -> dict:
     try:
-        return importer.preview(path)
+        return importer.preview(path, filename=filename)
     except Exception as e:
         os.remove(path)
         raise HTTPException(400, f"Could not read file: {e}")
@@ -440,11 +473,24 @@ def _preview_or_400(path: str) -> dict:
 @app.post("/api/cases/{cid}/upload")
 async def upload(cid: int, request: Request, file: UploadFile = File(...), user=Depends(auth.require("write"))):
     auth.check_case_access(user, cid)
-    token, path, size = await _save_upload(cid, file)
-    prev = _preview_or_400(path)
-    audit.log(request, user, "file_upload", cid, {"filename": file.filename, "bytes": size})
+    token, path, size, fmt = await _save_upload(cid, file)
+    filename = _display_name(file.filename)
+    if fmt == "zip":
+        try:
+            members = filetype.zip_members(path, MAX_UPLOAD_MB << 20)
+        except filetype.UnsupportedFile as e:
+            raise HTTPException(400, str(e))
+        finally:
+            os.remove(path)
+        if len(members) != 1:
+            raise HTTPException(400, f"The ZIP contains {len(members)} files – use the drop area on the Import page "
+                                     "(it imports every file in a ZIP), or unzip it first.")
+        filename, data = members[0]
+        token, path, fmt = _store_bytes(cid, data)
+    prev = _preview_or_400(path, filename)
+    audit.log(request, user, "file_upload", cid, {"filename": filename, "bytes": size, "format": fmt})
     mark_audited(request)
-    return {"token": token, "filename": file.filename, **prev}
+    return {"token": token, "filename": filename, **prev}
 
 
 def _label_targets(cid: int, rep: dict) -> list[dict]:
@@ -473,44 +519,77 @@ def _label_targets(cid: int, rep: dict) -> list[dict]:
     return added
 
 
-@app.post("/api/cases/{cid}/quick-import")
-async def quick_import(cid: int, request: Request, file: UploadFile = File(...), label_targets: bool = True,
-                       user=Depends(auth.require("write"))):
-    """One step: upload, auto-detect type + mapping, validate and import. Files whose required columns could not be
-    recognised are kept pending and returned for review (status 'needs_review')."""
-    auth.check_case_access(user, cid)
-    token, path, size = await _save_upload(cid, file)
-    prev = _preview_or_400(path)
-    audit.log(request, user, "file_upload", cid, {"filename": file.filename, "bytes": size})
+def _quick_one(cid: int, request: Request, user: dict, token: str, path: str, filename: str, size: int, fmt: str,
+               label_targets: bool) -> dict:
+    try:
+        prev = importer.preview(path, filename=filename)
+    except Exception as e:
+        os.remove(path)
+        return {"status": "error", "filename": filename, "message": f"Could not read file: {e}"}
+    audit.log(request, user, "file_upload", cid, {"filename": filename, "bytes": size, "format": fmt})
     if prev["missing_required"]:
-        mark_audited(request)
-        return {"status": "needs_review", "token": token, "filename": file.filename, **prev}
+        return {"status": "needs_review", "token": token, "filename": filename, **prev}
     final = os.path.join(db.UPLOAD_DIR, str(cid), token)
     shutil.move(path, final)
     try:
-        rep = importer.import_file(cid, final, file.filename, prev["kind"], prev["mapping"], prev["header_row"], user["id"],
+        rep = importer.import_file(cid, final, filename, prev["kind"], prev["mapping"], prev["header_row"], user["id"],
                                    prev["profile"])
     except ValueError as e:
         os.remove(final)
-        mark_audited(request)
-        return {"status": "error", "filename": file.filename, "message": str(e)}
+        return {"status": "error", "filename": filename, "message": str(e), "detected": prev["detected"]}
+    rep["detected"] = prev["detected"]
     added = _label_targets(cid, rep) if label_targets else []
-    audit.log(request, user, "file_import", cid, {"filename": file.filename, "kind": prev["kind"], "imported": rep["rows_imported"],
+    audit.log(request, user, "file_import", cid, {"filename": filename, "kind": prev["kind"], "imported": rep["rows_imported"],
                                                   "rejected": rep["rows_rejected"], "sha256": rep["sha256"], "mode": "quick"})
-    mark_audited(request)
-    return {"status": "imported", "filename": file.filename, "report": rep, "new_suspects": added}
+    return {"status": "imported", "filename": filename, "report": rep, "new_suspects": added, "detected": prev["detected"]}
+
+
+@app.post("/api/cases/{cid}/quick-import")
+async def quick_import(cid: int, request: Request, file: UploadFile = File(...), label_targets: bool = True,
+                       user=Depends(auth.require("write"))):
+    """One step: upload, auto-detect format (from content) + record type + mapping, validate and import.
+    Files whose required columns could not be recognised are kept pending and returned for review ('needs_review').
+    A ZIP archive returns {status: 'archive', results: [...one result per file inside...]}."""
+    auth.check_case_access(user, cid)
+    token, path, size, fmt = await _save_upload(cid, file)
+    filename = _display_name(file.filename)
+    try:
+        if fmt != "zip":
+            return _quick_one(cid, request, user, token, path, filename, size, fmt, label_targets)
+        try:
+            members = filetype.zip_members(path, MAX_UPLOAD_MB << 20)
+        except filetype.UnsupportedFile as e:
+            raise HTTPException(400, str(e))
+        finally:
+            os.remove(path)
+        results = []
+        for name, data in sorted(members):
+            try:
+                t, p, f = _store_bytes(cid, data)
+                if f == "zip":
+                    os.remove(p)
+                    raise HTTPException(400, "ZIP inside a ZIP – please unpack it first.")
+            except HTTPException as e:
+                results.append({"status": "error", "filename": name, "message": e.detail})
+                continue
+            results.append(_quick_one(cid, request, user, t, p, name, len(data), f, label_targets))
+        audit.log(request, user, "archive_upload", cid, {"filename": filename, "files": len(members)})
+        return {"status": "archive", "filename": filename, "results": results}
+    finally:
+        mark_audited(request)
 
 
 class PreviewIn(BaseModel):
     token: str
     kind: str | None = None
     header_row: int | None = None
+    filename: str | None = None
 
 
 @app.post("/api/cases/{cid}/preview")
 def re_preview(cid: int, body: PreviewIn, user=Depends(auth.require("write"))):
     auth.check_case_access(user, cid)
-    return importer.preview(_pending_path(cid, body.token), body.kind, body.header_row)
+    return importer.preview(_pending_path(cid, body.token), body.kind, body.header_row, body.filename)
 
 
 class ImportIn(BaseModel):

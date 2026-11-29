@@ -30,7 +30,7 @@ cd ../backend && .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
 ### First use in 4 steps
 
 1. Open http://localhost:8000 and sign in (for example `io.sharma` / `Investigator@123`).
-2. **Drop your files on the start page.** CDR, IPDR, tower-dump and cell-site files (CSV or Excel) can go in together. There is no need to create a case first.
+2. **Drop your files on the start page.** CDR, IPDR, tower-dump and cell-site files can go in together, in any format (Excel, CSV, LibreOffice, portal “.xls”, JSON, or a ZIP of them). There is no need to create a case first.
 3. Click **Analyse**. The tool creates a case and works out each file's type and columns. It imports every row, adds each CDR number as a suspect (S1, S2…) and opens the case dashboard.
 4. Use the dashboard's **Next steps**, the left menu (Contacts, Network, Common numbers, Map, IMEI/SIM, Tower dump, IPDR) or **Ask the AI assistant**. You can drop more files anywhere in an open case at any time.
 
@@ -62,7 +62,20 @@ Run the backend tests with `cd backend && .venv/bin/python -m pytest -q tests`.
 ## Features
 
 ### 1. Import & normalisation (start page / Add files)
-- **Formats:** CSV, TSV, TXT, XLSX and XLS. The sample covers three different CDR layouts (Operator A CSV, Operator B CSV with `91`-prefixed numbers, and Operator C Excel with title rows above the header), one IPDR file and a cell-tower list.
+- **Automatic file-type detection:** the real format is read from the file **content**, not the extension, so a wrong or missing extension doesn't matter.
+
+  | Detected format | Typical source |
+  |---|---|
+  | Excel `.xlsx` / `.xlsm`, Excel 97-2003 `.xls` | Operator e-mails |
+  | **Web-page table saved as `.xls`** | Many LEA / operator portals |
+  | **Excel 2003 XML** (`.xls` / `.xml`) | Older portal exports |
+  | **LibreOffice / OpenDocument `.ods`** | Kali / Linux users |
+  | CSV / TSV / TXT / `.dat` / no extension, with `,` `;` `\|` or tab, in UTF-8, UTF-16 or Windows-1252 | Text exports |
+  | JSON (list of records) | API exports |
+  | **ZIP** (every file inside is imported), **`.gz`** | Bundles of CDRs / tower dumps |
+
+  In workbooks with several sheets, the sheet that looks like call/IP records is used. PDFs, images, Word files and programs are refused with a plain explanation. Each file shows a line like *Detected: Web-page table · CDR · Airtel (guess) · sure*, and **Details** lists the reasons (matching layout, IP columns, “requested for CELL ID”, many A-parties → tower dump, file name …).
+- **Formats in the sample:** the sample covers three different CDR layouts (Operator A CSV, Operator B CSV with `91`-prefixed numbers, and Operator C Excel with title rows above the header), one IPDR file and a cell-tower list.
 - **Detection:** the header row and record type (CDR, IPDR, cell-site list or tower dump) are detected automatically. Metadata lines above the header (ticket no., input value, subscriber details, *Total Records*) are read and shown in the report, and footer lines such as *Disclaimer* are skipped. Each file is matched to a built-in **operator mapping profile**. If no profile matches, columns are auto-mapped by name.
 - **One-step import:** files dropped on the start page or into a case are detected and imported straight away, and the number in each CDR is added as a suspect. A file is held for column review only when required columns are missing. Officers can switch to *Check columns before importing* to correct any mapping and save it as a new operator profile.
 - **Normalisation:**
@@ -166,6 +179,7 @@ frontend/  React 19 + Vite · Leaflet (map) · Cytoscape (graph) · Chart.js
 backend/   FastAPI · SQLite · pandas · ReportLab · openpyxl
    app/mapping.py      operator profiles, auto column mapping, record-type detection
    app/normalize.py    number / date / duration / direction / cell / IP normalisers
+   app/filetype.py     content-based format detection + readers (Excel, XML, HTML, ODS, JSON, CSV, ZIP/GZ)
    app/importer.py     preview → validate → import (row-level provenance, SHA-256)
    app/analysis.py     analytics engine (all functions return evidence references)
    app/services.py     IPDR destination → app/service indicators

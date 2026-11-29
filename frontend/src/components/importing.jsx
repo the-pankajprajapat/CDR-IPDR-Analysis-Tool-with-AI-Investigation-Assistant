@@ -10,12 +10,29 @@ export const KIND_HELP = {
   tower: 'Cell ID → latitude/longitude reference',
   towerdump: 'All numbers seen on a site',
 }
-const ACCEPT = '.csv,.txt,.tsv,.xlsx,.xlsm,.xls'
 const INFO_SKIP = /^(report generated|total records|disclaimer)/i
 // informational validation messages: expected in normal files, no action needed
 export const NOTE_TYPES = new Set(['non_standard_number', 'footer_lines', 'cross_file_duplicate', 'requested_by_device'])
 export const realWarnings = (rep) => (rep?.warnings || []).filter((w) => !NOTE_TYPES.has(w.type))
 export const warnCount = (rep) => realWarnings(rep).reduce((a, w) => a + w.count, 0)
+
+const CONF = { high: ['green', 'sure'], medium: ['blue', 'fairly sure'], low: ['amber', 'unsure – please check'] }
+const SHORT_FORMAT = { xlsx: 'Excel', xls: 'Excel 97-2003', ods: 'LibreOffice sheet', xmlss: 'Excel XML', html: 'Web-page table', json: 'JSON', csv: 'Text / CSV' }
+
+/** One-line summary of what was auto-detected: format · sheet · record type · operator · confidence. */
+export function DetectedLine({ d, withReasons = false }) {
+  if (!d) return null
+  const [cls, txt] = CONF[d.confidence] || ['', d.confidence]
+  return (
+    <div className="small detected">
+      <span className="muted">Detected:</span> <b>{SHORT_FORMAT[d.format] || d.format}</b>
+      {d.sheet && <> · sheet “{d.sheet}”</>} · <b>{KIND_LABEL[d.kind] || d.kind}</b>
+      {d.operator && <> · {d.operator} <span className="muted">(guess)</span></>}
+      {' '}<span className={'badge ' + cls} title={(d.reasons || []).join('\n')}>{txt}</span>
+      {withReasons && d.reasons?.length > 0 && <ul className="muted" style={{ margin: '3px 0 0', paddingLeft: 18 }}>{d.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
+    </div>
+  )
+}
 
 export function FileInfo({ info }) {
   const f = info?.fields || {}
@@ -84,7 +101,7 @@ export function MappingReview({ caseId, initial, labelTargets = false, onImporte
   const repreview = async (changes) => {
     setBusy(true)
     try {
-      const p = await api.post(`/api/cases/${caseId}/preview`, { token: prev.token, kind: changes.kind ?? prev.kind, header_row: changes.header_row ?? prev.header_row })
+      const p = await api.post(`/api/cases/${caseId}/preview`, { token: prev.token, filename: prev.filename, kind: changes.kind ?? prev.kind, header_row: changes.header_row ?? prev.header_row })
       setPrev({ ...prev, ...p })
     } catch (e) { toast(e.message, 'err') } finally { setBusy(false) }
   }
@@ -118,6 +135,7 @@ export function MappingReview({ caseId, initial, labelTargets = false, onImporte
         <label className="field inline">Header row
           <input className="input" type="number" min="1" style={{ width: 70 }} value={prev.header_row + 1} onChange={(e) => repreview({ header_row: Math.max(0, Number(e.target.value) - 1) })} /></label>
       </div>
+      <DetectedLine d={prev.detected} withReasons />
       <FileInfo info={prev.file_info} />
       <div className="small muted">For each column in your file, choose what it contains. Columns set to “ignore” are not imported.</div>
       <Table maxHeight={360} rows={prev.headers.map((h) => ({ h }))} columns={[
@@ -194,9 +212,8 @@ export function QuickImport({ caseId, ensureCase, autoStart = true, initialFiles
   const addFiles = (fileList) => {
     const fs = [...(fileList || [])].filter((f) => f && f.name)
     if (!fs.length) return
-    const bad = fs.filter((f) => !/\.(csv|txt|tsv|xlsx|xlsm|xls)$/i.test(f.name))
-    if (bad.length) toast(`Skipped ${bad.map((f) => f.name).join(', ')} – only CSV, TXT, TSV and Excel files are supported`, 'err')
-    const good = fs.filter((f) => !bad.includes(f)).sort((a, b) => a.name.localeCompare(b.name))
+    // any file is accepted - the server detects the real format from the content and explains if it cannot be used
+    const good = fs.sort((a, b) => a.name.localeCompare(b.name))
     if (!good.length) return
     const add = good.map((file) => ({ file, status: 'queued' }))
     itemsRef.current = [...itemsRef.current, ...add]
@@ -225,8 +242,17 @@ export function QuickImport({ caseId, ensureCase, autoStart = true, initialFiles
         try {
           const f = new FormData(); f.append('file', x.file)
           const r = await api.uploadForm(`/api/cases/${cid}/quick-import?label_targets=${labelTargets}`, f)
-          update(i, { status: r.status, result: r, message: r.message })
-          done.push(r)
+          if (r.status === 'archive') {
+            // a ZIP: replace its row by one row per file inside
+            const rows = r.results.map((y) => ({ file: { name: y.filename }, from: r.filename, status: y.status, result: y, message: y.message }))
+            if (!rows.length) rows.push({ file: x.file, status: 'error', message: 'The ZIP contained no files' })
+            itemsRef.current = [...itemsRef.current.slice(0, i), ...rows, ...itemsRef.current.slice(i + 1)]
+            setItems(itemsRef.current)
+            done.push(...r.results)
+          } else {
+            update(i, { status: r.status, result: r, message: r.message })
+            done.push(r)
+          }
         } catch (e) {
           update(i, { status: 'error', message: e.message })
           done.push({ status: 'error', message: e.message })
@@ -250,11 +276,11 @@ export function QuickImport({ caseId, ensureCase, autoStart = true, initialFiles
       <label className={'drop ' + (big ? 'big ' : '') + (over ? 'over' : '')}
         onDragOver={(e) => { e.preventDefault(); setOver(true) }} onDragLeave={() => setOver(false)}
         onDrop={(e) => { e.preventDefault(); e.stopPropagation(); setOver(false); addFiles(e.dataTransfer.files) }}>
-        <input ref={inputRef} type="file" hidden multiple accept={ACCEPT} onChange={(e) => { addFiles(e.target.files); e.target.value = '' }} />
+        <input ref={inputRef} type="file" hidden multiple onChange={(e) => { addFiles(e.target.files); e.target.value = '' }} />
         <div className="drop-ico">⇪</div>
         <b className="drop-title">Drop your files here, or click to choose</b>
-        <div className="small muted" style={{ marginTop: 4 }}>CDR · IPDR · tower dump · cell-site list — CSV or Excel, several files at once, any operator layout.</div>
-        <div className="small muted">File type and columns are recognised automatically.</div>
+        <div className="small muted" style={{ marginTop: 4 }}>CDR · IPDR · tower dump · cell-site list — any operator layout, several files at once.</div>
+        <div className="small muted">Excel, CSV/TXT, LibreOffice, portal “.xls” web pages, JSON, ZIP or .gz — the file type, record type and columns are detected automatically.</div>
       </label>
       {extra}
       {items.length > 0 && (
@@ -267,6 +293,7 @@ export function QuickImport({ caseId, ensureCase, autoStart = true, initialFiles
                 <div className="row wrap">
                   <span className={'file-dot ' + x.status}>{x.status === 'working' ? <span className="spin" /> : x.status === 'imported' ? '✓' : x.status === 'error' ? '!' : x.status === 'needs_review' ? '?' : '•'}</span>
                   <b className="file-name" title={x.file.name}>{x.file.name}</b>
+                  {x.from && <span className="small muted">from {x.from}</span>}
                   {rep && <span className="badge blue">{KIND_LABEL[rep.kind]}</span>}
                   {x.result?.kind && !rep && <span className="badge blue">{KIND_LABEL[x.result.kind]}</span>}
                   <span className={'badge ' + cls}>{txt}</span>
@@ -286,6 +313,7 @@ export function QuickImport({ caseId, ensureCase, autoStart = true, initialFiles
                     {x.result.new_suspects?.length ? <> · added as {x.result.new_suspects.map((s) => `${s.label}${s.name ? ' ' + s.name : ''}`).join(', ')}</> : null}
                   </div>
                 )}
+                {(x.result?.detected || x.result?.report?.detected) && <div className="file-sum"><DetectedLine d={x.result.detected || x.result.report.detected} withReasons={open === i} /></div>}
                 {x.status === 'needs_review' && <div className="small muted file-sum">Some required columns could not be recognised automatically ({(x.result.missing_required || []).join('; ')}). Click “Check columns” to match them.</div>}
                 {x.status === 'error' && <div className="small file-sum" style={{ color: 'var(--red)' }}>{x.message}</div>}
                 {open === i && rep && <div style={{ marginTop: 8 }}><ImportReport rep={rep} /></div>}

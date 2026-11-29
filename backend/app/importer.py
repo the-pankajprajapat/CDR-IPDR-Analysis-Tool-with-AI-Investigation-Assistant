@@ -15,7 +15,7 @@ import os
 from collections import Counter
 from datetime import datetime
 
-from . import db, mapping, normalize as N
+from . import filetype, db, mapping, normalize as N
 from .services import classify
 
 MAX_LISTED = 25  # rows listed per warning / rejection reason
@@ -25,54 +25,13 @@ MAX_LISTED = 25  # rows listed per warning / rejection reason
 # Reading
 # ---------------------------------------------------------------------------
 def read_table(path: str, max_rows: int | None = None) -> list[list[str]]:
-    ext = os.path.splitext(path)[1].lower()
-    if ext in (".xlsx", ".xlsm"):
-        from openpyxl import load_workbook
-        wb = load_workbook(path, read_only=True, data_only=True)
-        ws = wb.worksheets[0]
-        rows = []
-        for r in ws.iter_rows(values_only=True):
-            rows.append([_cell_str(c) for c in r])
-            if max_rows and len(rows) >= max_rows:
-                break
-        wb.close()
-        return rows
-    if ext == ".xls":
-        import xlrd
-        book = xlrd.open_workbook(path)
-        sh = book.sheet_by_index(0)
-        rows = []
-        for i in range(sh.nrows):
-            row = []
-            for j, c in enumerate(sh.row(i)):
-                if c.ctype == xlrd.XL_CELL_DATE:
-                    row.append(N.fmt_ts(xlrd.xldate_as_datetime(c.value, book.datemode)))
-                else:
-                    row.append(_cell_str(c.value))
-            rows.append(row)
-            if max_rows and len(rows) >= max_rows:
-                break
-        return rows
-    # CSV / TXT / TSV - sniff delimiter and encoding
-    raw = open(path, "rb").read()
-    for enc in ("utf-8-sig", "utf-16", "cp1252", "latin-1"):
-        try:
-            text = raw.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    sample = text[:20000]
-    try:
-        dialect = csv.Sniffer().sniff(sample, delimiters=",;|\t")
-        delim = dialect.delimiter
-    except csv.Error:
-        delim = max([",", ";", "|", "\t"], key=lambda d: sample.count(d))
-    rows = []
-    for r in csv.reader(io.StringIO(text), delimiter=delim):
-        rows.append([c.strip() for c in r])
-        if max_rows and len(rows) >= max_rows:
-            break
-    return rows
+    return read_table_meta(path, max_rows)[0]
+
+
+def read_table_meta(path: str, max_rows: int | None = None) -> tuple[list[list[str]], dict]:
+    """Rows of the data table + {format, format_label, sheet, sheets}. The format is detected from the file content
+    (not the extension); in workbooks with several sheets the sheet that looks most like call/IP records is used."""
+    return filetype.read_any(path, max_rows, score_fn=mapping.header_score)
 
 
 def _cell_str(c) -> str:
@@ -167,33 +126,104 @@ def _is_data_row(r) -> bool:
     return sum(1 for c in r if c and str(c).strip()) >= 2
 
 
-def preview(path: str, kind: str | None = None, header_row: int | None = None) -> dict:
-    rows = read_table(path, max_rows=400)
-    if not rows:
-        raise ValueError("File is empty or unreadable")
+OPERATORS = [(r"airtel|bharti", "Airtel"), (r"\bjio\b|reliance", "Jio"), (r"vodafone|\bidea\b|\bvil\b|\bvi\b", "Vi (Vodafone Idea)"),
+             (r"\bbsnl\b|bharat sanchar", "BSNL"), (r"\bmtnl\b", "MTNL")]
+KIND_FILENAME_HINTS = [("ipdr", r"\bipdr\b|\bgprs\b|\bdata ?session"), ("towerdump", r"tower.?dump|\bdump\b|\btd\b"),
+                       ("tower", r"cell.?site|\bbts\b|tower.?list|cell.?list|site.?list"), ("cdr", r"\bcdr\b")]
+
+
+def _operator(info: dict, profile: dict | None, filename: str, preamble: list) -> str | None:
+    text = " ".join([filename.replace("_", " "), str((info.get("fields") or {}).get("Operator", "")),
+                     " ".join(" ".join(str(c) for c in r if c) for r in preamble[:12]),
+                     profile["name"].split("(")[-1] if profile else ""]).lower()
+    return next((name for rx, name in OPERATORS if re.search(rx, text)), None)
+
+
+def _detect_kind(headers, rows, hr, info, profile, filename):
+    """Decide CDR / IPDR / cell-site list / tower dump. Returns (kind, confidence, reasons)."""
+    reasons: list[str] = []
+    fname = filename.lower().replace("_", " ").replace("-", " ")
+    hint = next((k for k, rx in KIND_FILENAME_HINTS if re.search(rx, fname)), None)
+    if profile:
+        kind = profile["kind"]
+        reasons.append(f"Columns match the known layout “{profile['name']}”")
+    else:
+        kind = mapping.guess_kind(headers)
+        hs = " | ".join(mapping.norm_header(h) for h in headers)
+        if kind == "ipdr":
+            reasons.append("Has IP-address columns (public / private / destination IP)")
+        elif kind == "tower":
+            reasons.append("Has latitude / longitude columns but no call columns")
+        else:
+            got = [w for w, rx in (("phone numbers", r"party|calling|called|msisdn|number|mobile"), ("date/time", r"date|time"),
+                                   ("duration", r"dur"), ("call type", r"type|direction")) if re.search(rx, hs)]
+            if got:
+                reasons.append("Has call-record columns: " + ", ".join(got))
+    # if the guessed kind lacks required columns but another kind is complete, use that one
+    if mapping.missing_required(mapping.auto_map(headers, kind) if not profile else profile["mapping"], kind):
+        order = ([hint] if hint in ("cdr", "ipdr", "tower") else []) + ["cdr", "ipdr", "tower"]
+        for alt in dict.fromkeys(order):
+            if alt != kind and not mapping.missing_required(mapping.auto_map(headers, alt), alt):
+                reasons.append(f"Switched to {mapping.KIND_LABELS[alt]} – its required columns are all present")
+                kind = alt
+                break
+    if kind == "cdr":
+        tmp = profile["mapping"] if profile else mapping.auto_map(headers, "cdr")
+        tcol = next((h for h, f in tmp.items() if f == "target_number"), None)
+        distinct_a = len({N.norm_number(dict(zip(headers, r)).get(tcol))[0] for r in rows[hr + 1:] if _is_data_row(r)}) if tcol else 0
+        if info.get("input_type") == "CELL ID":
+            kind = "towerdump"
+            reasons.append(f"File header says it was requested for CELL ID {info.get('input_value')}")
+        elif distinct_a >= 15:
+            kind = "towerdump"
+            reasons.append(f"{distinct_a} different A-party numbers in the first rows (a CDR has one target)")
+        elif hint == "towerdump":
+            kind = "towerdump"
+            reasons.append("File name says tower dump")
+        elif info.get("input_type"):
+            reasons.append(f"Requested for {info['input_type']} {info.get('input_value')}")
+    if hint and hint == kind and not any("File name" in r for r in reasons):
+        reasons.append("File name agrees")
+    missing = mapping.missing_required(mapping.auto_map(headers, kind), kind) if not (profile and profile["kind"] in (kind, "cdr")) else []
+    if missing:
+        conf = "low"
+    elif profile or len(reasons) >= 2:
+        conf = "high"
+    else:
+        conf = "medium"
+    return kind, conf, reasons
+
+
+def preview(path: str, kind: str | None = None, header_row: int | None = None, filename: str | None = None) -> dict:
+    rows, meta = read_table_meta(path, max_rows=400)
+    if not rows or not any(any(c for c in r) for r in rows):
+        raise ValueError("File is empty or contains no table")
+    filename = filename or os.path.basename(path)
     hr = detect_header_row(rows) if header_row is None else header_row
     headers = _dedupe_headers(rows[hr])
     info = parse_preamble(rows[:hr])
     profile = mapping.match_profile(headers)
-    kind_guess = profile["kind"] if profile else mapping.guess_kind(headers)
-    if kind_guess == "cdr":
-        tmp = profile["mapping"] if profile else mapping.auto_map(headers, "cdr")
-        tcol = next((h for h, f in tmp.items() if f == "target_number"), None)
-        distinct_a = len({N.norm_number(dict(zip(headers, r)).get(tcol))[0] for r in rows[hr + 1:] if _is_data_row(r)}) if tcol else 0
-        name_hint = re.search(r"tower.?dump|\bdump\b|\btd\b", os.path.basename(path).lower().replace("_", " "))
-        if info.get("input_type") == "CELL ID" or distinct_a >= 15 or name_hint:
-            kind_guess = "towerdump"
+    kind_guess, conf, reasons = _detect_kind(headers, rows, hr, info, profile, filename)
     kind = kind or kind_guess
     if profile and (profile["kind"] == kind or (profile["kind"] == "cdr" and kind == "towerdump")):
         mp = {h: f for h, f in profile["mapping"].items() if h in headers}
     else:
         profile = None
         mp = mapping.auto_map(headers, kind)
+    missing = mapping.missing_required(mp, kind)
+    if missing:
+        conf = "low"
+    if meta["sheet"] and len(meta["sheets"]) > 1:
+        reasons.insert(0, f"Workbook has {len(meta['sheets'])} sheets – using “{meta['sheet']}”")
+    if hr:
+        reasons.append(f"Column headings found on row {hr + 1} (rows above are file details)")
+    detected = {**meta, "kind": kind_guess, "kind_label": mapping.KIND_LABELS[kind_guess], "confidence": conf,
+                "reasons": reasons, "operator": _operator(info, profile, filename, rows[:hr]), "header_row": hr + 1}
     sample = [dict(zip(headers, r)) for r in rows[hr + 1: hr + 11]]
     return {
         "kind": kind, "kind_guess": kind_guess, "header_row": hr, "headers": headers,
         "profile": profile["name"] if profile else None, "mapping": mp,
-        "missing_required": mapping.missing_required(mp, kind),
+        "missing_required": missing, "detected": detected,
         "field_options": {k: mapping.field_options(k) for k in mapping.FIELDS_BY_KIND},
         "sample": sample, "preamble": [r for r in rows[:hr] if any(r)], "file_info": info,
     }
@@ -238,7 +268,7 @@ def import_file(case_id: int, path: str, filename: str, kind: str, col_map: dict
     missing = mapping.missing_required(col_map, kind)
     if missing:
         raise ValueError("Required field(s) not mapped: " + "; ".join(missing))
-    rows = read_table(path)
+    rows, meta = read_table_meta(path)
     headers = _dedupe_headers(rows[header_row])
     idx = {f: headers.index(h) for h, f in col_map.items() if f and h in headers}
     data = rows[header_row + 1:]
@@ -282,6 +312,7 @@ def import_file(case_id: int, path: str, filename: str, kind: str, col_map: dict
     report = {
         "file": filename, "kind": kind, "profile": profile or "Auto-detected mapping", "sha256": sha,
         "header_row": header_row + 1, "mapping": col_map, "file_info": info,
+        "format": meta["format"], "format_label": meta["format_label"], "sheet": meta["sheet"],
         "rows_total": rows_total,
         "rows_imported": stats["imported"], "rows_rejected": sum(len(v) for v in rep.rejected.values()),
         "missing_fields": missing_fields, **rep.to_dict(), **stats.get("extra", {}),

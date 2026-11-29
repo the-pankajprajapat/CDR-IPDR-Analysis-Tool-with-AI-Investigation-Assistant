@@ -354,3 +354,63 @@ def test_map_settings(client, io_h, monkeypatch):
     assert client.get("/api/config", headers=io_h).json()["map"]["provider"] == "free"
     csp = client.get("/api/config", headers=io_h).headers["content-security-policy"]
     assert "https://api.maptiler.com" in csp
+
+
+def _case(client, h, name):
+    return client.post("/api/cases", json={"name": name}, headers=h).json()["id"]
+
+
+def test_autodetect_file_formats(client, io_h):
+    """Real format is detected from the content: portal '.xls' web pages, Excel-XML, LibreOffice, JSON,
+    files without extension, UTF-16 text, .gz and ZIP archives. Non-data files get a clear message."""
+    import csv, gzip, html, io, json, zipfile
+    cid = _case(client, io_h, "Format test")
+    rows = list(csv.reader(open(os.path.join(SAMPLE, "cdr_operatorA_airtel_style_S1.csv"), encoding="utf-8-sig")))
+    tw = list(csv.reader(open(os.path.join(SAMPLE, "cell_towers.csv"), encoding="utf-8-sig")))
+    ip = list(csv.reader(open(os.path.join(SAMPLE, "ipdr_operatorB_sessions.csv"), encoding="utf-8-sig")))
+    n_cdr = len([r for r in rows[1:] if any(r)])
+
+    def qi(name, data, cid=cid):
+        r = client.post(f"/api/cases/{cid}/quick-import", files={"file": (name, data)}, headers=io_h)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    # 1. HTML page saved as .xls with a title table above the data
+    page = ("<html><body><table><tr><td>BHARTI AIRTEL LIMITED</td></tr></table><table>" +
+            "".join("<tr>" + "".join(f"<td>{html.escape(c)}</td>" for c in r) + "</tr>" for r in rows) + "</table></body></html>")
+    r = qi("portal_export.xls", page.encode())
+    assert r["status"] == "imported" and r["detected"]["format"] == "html" and r["report"]["kind"] == "cdr"
+    assert r["report"]["rows_total"] == n_cdr and r["report"]["rows_imported"] > 300 and r["detected"]["operator"] == "Airtel"
+    # 2. same records as UTF-16 tab text without extension -> duplicate records skipped, but read fine
+    c2 = _case(client, io_h, "Format test 2")
+    r = qi("cdr_noext", ("\ufeff" + "\n".join("\t".join(x) for x in rows)).encode("utf-16-le"), c2)
+    assert r["status"] == "imported" and r["detected"]["format"] == "csv" and r["report"]["rows_total"] == n_cdr
+    # 3. Excel-2003 XML with a cover sheet first -> picks the data sheet
+    xml = ('<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" '
+           'xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="Cover"><Table><Row><Cell>'
+           '<Data ss:Type="String">Notes</Data></Cell></Row></Table></Worksheet><Worksheet ss:Name="Sessions"><Table>' +
+           "".join("<Row>" + "".join(f'<Cell><Data ss:Type="String">{html.escape(c)}</Data></Cell>' for c in x) + "</Row>" for x in ip) +
+           "</Table></Worksheet></Workbook>")
+    r = qi("ipdr.xls", xml.encode())
+    assert r["status"] == "imported" and r["detected"]["format"] == "xmlss" and r["detected"]["sheet"] == "Sessions"
+    assert r["report"]["kind"] == "ipdr"
+    # 4. JSON cell-site list
+    r = qi("sites.json", json.dumps({"records": [dict(zip(tw[0], x)) for x in tw[1:]]}).encode())
+    assert r["status"] == "imported" and r["detected"]["format"] == "json" and r["report"]["kind"] == "tower"
+    # 5. ZIP with several files (incl. a .gz and macOS junk) -> one result per file
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.write(os.path.join(SAMPLE, "cdr_operatorC_vi_style_S3.xlsx"), "case/vi.xlsx")
+        z.writestr("case/jio.csv.gz", gzip.compress(open(os.path.join(SAMPLE, "cdr_operatorB_jio_style_S2.csv"), "rb").read()))
+        z.write(os.path.join(SAMPLE, "tower_dump_kishangarh_operatorA.csv"), "case/dump.txt")
+        z.writestr("__MACOSX/._vi.xlsx", "junk")
+    r = qi("bundle.zip", buf.getvalue())
+    assert r["status"] == "archive"
+    got = {x["filename"]: (x["status"], x.get("report", {}).get("kind"), x.get("detected", {}).get("format")) for x in r["results"]}
+    assert got == {"vi.xlsx": ("imported", "cdr", "xlsx"), "jio.csv.gz": ("imported", "cdr", "csv"),
+                   "dump.txt": ("imported", "towerdump", "csv")}, got
+    # 6. not data files
+    for name, data, word in (("scan.pdf", b"%PDF-1.4 ...", "PDF"), ("photo.jpg", b"\xff\xd8\xff\xe0" + bytes(100), "JPEG"),
+                             ("empty.csv", b"  \n", "empty")):
+        r = client.post(f"/api/cases/{cid}/quick-import", files={"file": (name, data)}, headers=io_h)
+        assert r.status_code == 400 and word in r.json()["detail"], r.text
