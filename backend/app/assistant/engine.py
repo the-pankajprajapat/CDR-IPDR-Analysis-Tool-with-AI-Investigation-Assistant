@@ -794,6 +794,8 @@ def h_ip(a: Answer, case_id, tnums):
     if not res["total_rows_for_ip"]:
         a.unsupported(a.L(f"IP {ip} does not appear in the uploaded IPDR records.", f"IP {ip} अपलोड किए गए IPDR में नहीं मिला।"))
         return
+    if res.get("ipv6") and res["matched_on"] == "public":
+        return _ip6_answer(a, case_id, res["ip"], ts)
     if not ts:
         subs = res["by_subscriber"]
         if res.get("ipv6") and len(subs) == 1:
@@ -852,6 +854,60 @@ def h_ip(a: Answer, case_id, tnums):
     a.suggestions = [a.L(f"What apps did {res['strong'][0]['msisdn']} use?", f"{res['strong'][0]['msisdn']} ने कौन से ऐप उपयोग किए?")] if res["strong"] else []
 
 
+def _ip6_answer(a: Answer, case_id, ip: str, ts: str | None):
+    """IPv6: the operator gives every data session its own /64 network. The address a service provider logs is usually the
+    handset's own address inside that /64, so it often differs from the operator record in the last four blocks."""
+    from datetime import timedelta
+    periods, why = None, ""
+    if ts:
+        t = A.parse(ts)
+        periods = [[normalize.fmt_ts(t - timedelta(seconds=60)), normalize.fmt_ts(t + timedelta(seconds=60))]]
+        why = a.L(f" at {ts}", f" {ts} पर")
+    else:
+        req = next((r for r in A.ipdr_summary(case_id)["requests"] if r.get("ipv6") and r["value"] == ip and r["periods"]), None)
+        if req:
+            periods = req["periods"]
+            why = a.L(f" in the requested period ({req['period']})", f" अनुरोधित अवधि ({req['period']}) में")
+    holders = A.ipv6_holders(case_id, ip, periods)
+    if not holders:
+        anytime = A.ipv6_holders(case_id, ip) if periods else []
+        a.unsupported(a.L(f"No IPDR session used IPv6 {ip} or its /64 network{why}." +
+                          (f" The /64 network appears at other times for {', '.join(h['label'] for h in anytime)}." if anytime else ""),
+                          f"{why} किसी IPDR सेशन में IPv6 {ip} या उसका /64 नेटवर्क नहीं मिला।"))
+        return
+    pre = normalize.ip6_prefix(ip)
+    if len(holders) == 1:
+        h = holders[0]
+        exact = bool(h["exact"])
+        a.text = a.L(f"IPv6 {ip}{why} was used by subscriber {h['label']} (" +
+                     ("exact address" if exact else f"same /64 network {pre} – the operator assigns one /64 to a single data session; "
+                      "the exact address logged by an app is chosen by the handset inside it") + ").",
+                     f"IPv6 {ip}{why} उपभोक्ता {h['label']} द्वारा उपयोग हुआ (" +
+                     ("सटीक पता" if exact else f"वही /64 नेटवर्क {pre} – ऑपरेटर एक /64 केवल एक डेटा सेशन को देता है") + ")।")
+    else:
+        a.text = a.L(f"The /64 network {pre} of IPv6 {ip} was used by {len(holders)} subscribers at different times{why}. "
+                     "Give the exact time from the service provider's log to pick the right session.",
+                     f"IPv6 {ip} का /64 नेटवर्क {pre} अलग-अलग समय पर {len(holders)} उपभोक्ताओं ने उपयोग किया{why}। सही सेशन के लिए सटीक समय दें।")
+    for h in holders[:8]:
+        q, p = "SELECT * FROM ipdr WHERE case_id=? AND msisdn IS ? AND (public_ip6=? OR ip6_prefix=?)", [case_id, h["msisdn"], ip, pre]
+        if periods:
+            q += " AND (" + " OR ".join("(start_ts<=? AND COALESCE(end_ts,start_ts)>=?)" for _ in periods) + ")"
+            for x, y in periods:
+                p += [y, x]
+        evs = [a.ctx.ev(r, "ipdr") for r in db.query(q + " ORDER BY start_ts LIMIT 3", p)]
+        a.bullet(a.L(f"{h['label']}: {h['rows']} record(s), {h['first']} → {h['last']}, {h['match']}, IMEI {', '.join(h['imeis']) or '-'}",
+                     f"{h['label']}: {h['rows']} रिकॉर्ड, {h['first']} → {h['last']}, {'सटीक पता' if h['exact'] else 'वही /64 नेटवर्क'}, IMEI {', '.join(h['imeis']) or '-'}"),
+                 evs, 3)
+        if h["imeis"]:
+            tg = db.query("SELECT DISTINCT target FROM cdr WHERE case_id=? AND imei IN (%s)" % ",".join("?" * len(h["imeis"])), [case_id, *h["imeis"]])
+            if tg:
+                a.bullet(a.L("The same handset (IMEI) appears in the CDR of " + ", ".join(_who(a, r["target"]) for r in tg),
+                             "यही हैंडसेट (IMEI) इनके CDR में भी है: " + ", ".join(_who(a, r["target"]) for r in tg)))
+    a.filters = {"kind": "ipdr", "msisdn": holders[0]["msisdn"]} if len(holders) == 1 else {"kind": "ipdr"}
+    a.suggestions = [a.L(f"Profile of {holders[0]['msisdn']}", f"{holders[0]['msisdn']} का प्रोफ़ाइल"),
+                     a.L(f"What apps did {holders[0]['msisdn']} use?", f"{holders[0]['msisdn']} ने कौन से ऐप उपयोग किए?")]
+
+
 def h_ipdr_profile(a: Answer, case_id, tnums):
     """Summary from IPDR records: the whole case, or the numbers asked about."""
     S = A.ipdr_summary(case_id)
@@ -863,7 +919,14 @@ def h_ipdr_profile(a: Answer, case_id, tnums):
                      f"IPDR सारांश: {len(S['subscribers'])} उपभोक्ता, {S['sessions']:,} डेटा सेशन"
                      + (f", {S['events']:,} कनेक्शन रिकॉर्ड" if S["has_events"] else "") + "।")
         for r in S["requests"]:
-            if r["type"] == "PUBLIC IP":
+            if r.get("ipv6"):
+                hs = r.get("resolved") or []
+                a.bullet(a.L(f"IPDR of IPv6 {r['value']} ({r['period']}): " +
+                             (", ".join(f"{h['label']} ({h['match']})" for h in hs) if hs else "no subscriber session found in that period"),
+                             f"IPv6 {r['value']} का IPDR ({r['period']}): " +
+                             (", ".join(f"{h['label']} ({'सटीक पता' if h['exact'] else 'वही /64 नेटवर्क'})" for h in hs) if hs else "उस अवधि में कोई सेशन नहीं")),
+                         [a.ctx.ev(x, "ipdr") for x in A.fetch_ipdr(case_id, ids=[h["first_id"] for h in hs[:3]])])
+            elif r["type"] == "PUBLIC IP":
                 a.bullet(a.L(f"IPDR of public IP {r['value']} ({r['period']}): {r['subscribers']} subscriber(s) shared this address – "
                              f"give the exact time and source port to identify one.",
                              f"सार्वजनिक IP {r['value']} का IPDR ({r['period']}): {r['subscribers']} उपभोक्ताओं ने यह IP साझा किया – "
@@ -879,7 +942,8 @@ def h_ipdr_profile(a: Answer, case_id, tnums):
                              [a.ctx.ev(y, "ipdr") for y in A.fetch_ipdr(case_id, msisdn=x["msisdn"])[:1]])
         top = S["subscribers"][:3]
         a.suggestions = [a.L(f"What apps did {x['msisdn']} use?", f"{x['msisdn']} ने कौन से ऐप उपयोग किए?") for x in top[:2]]
-        pub = next((r for r in S["requests"] if r["type"] == "PUBLIC IP"), None)
+        pub = next((r for r in S["requests"] if r["type"] == "PUBLIC IP" and not r.get("ipv6")), None) or \
+            next((r for r in S["requests"] if r["type"] == "PUBLIC IP"), None)
         if pub:
             a.suggestions.append(a.L(f"Who used IP {pub['value']}?", f"IP {pub['value']} का उपयोग किसने किया?"))
         a.filters = {"kind": "ipdr"}
@@ -926,9 +990,11 @@ def h_apps(a: Answer, case_id, tnums):
         return
     if not targets:
         targets = [s for s in subs if s in a.ctx.suspects] or subs
-    rows = []
+    rows, no_dest = [], []
     for t in targets:
         usage = A.app_usage(case_id, t, a.p.start, a.p.end)
+        if not usage:
+            no_dest.append(t)
         for u in usage[:8]:
             evs = [a.ctx.ev(r, "ipdr") for r in A.fetch_ipdr(case_id, ids=u["ids"][:3])]
             a.bullet(a.L(f"{u['label']} — {u['service']}: {u['sessions']} connection records ({u['night']} at night){', ' + A.mb(u['bytes']) if u['bytes'] is not None else ''}, {u['first'][:16]} → {u['last'][:16]}",
@@ -936,6 +1002,13 @@ def h_apps(a: Answer, case_id, tnums):
             rows.append([u["label"], u["service"], u["sessions"], u["night"], A.mb(u["bytes"]), u["first"], u["last"], ", ".join(u["dest_ips"][:3])])
     a.text = a.L(f"App / service usage indicators from IPDR destination IPs and ports ({_window_str(a.p)}). These are indicators based on known provider IP ranges and ports, not proof of a specific app.",
                  f"IPDR गंतव्य IP और पोर्ट से ऐप/सेवा उपयोग संकेतक ({_window_str(a.p)})। ये ज्ञात IP रेंज पर आधारित संकेत हैं, किसी ऐप का प्रमाण नहीं।")
+    if no_dest:
+        a.bullet(a.L(f"{', '.join(_who(a, n) for n in no_dest)}: the IPDR has only session records (no destination IP/port columns, "
+                     "e.g. Airtel 'GPRS' format), so app usage cannot be derived. Ask the operator for the IPDR with destination details.",
+                     f"{', '.join(_who(a, n) for n in no_dest)}: IPDR में केवल सेशन रिकॉर्ड हैं (गंतव्य IP/पोर्ट नहीं), इसलिए ऐप उपयोग "
+                     "निकालना संभव नहीं। ऑपरेटर से गंतव्य विवरण वाला IPDR माँगें।"))
+        if not rows:
+            a.unsupported(a.bullets.pop()["text"])
     a.table = {"columns": ["Subscriber", "Service indicator", "Sessions", "Night", "MB", "First", "Last", "Destinations"], "rows": rows}
     a.filters = {"kind": "ipdr", "msisdn": targets[0]}
 

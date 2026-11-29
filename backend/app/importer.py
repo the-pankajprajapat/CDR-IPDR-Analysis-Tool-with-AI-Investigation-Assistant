@@ -99,12 +99,21 @@ def parse_preamble(pre_rows: list[list[str]]) -> dict:
     singles = [N.clean(c) for r in pre_rows for c in r[:1] if c and len([x for x in r if x and str(x).strip()]) == 1]
     for t in singles:
         m = re.search(r"details of\s+(cell ?id|msisdn|mobile(?: no)?|imei|imsi)\s*'?([^'\s]+)'?\s+from\s+'?([^']+?)'?\s+to\s+'?([^']+?)'?\s*$", t, re.I)
-        m2 = re.search(r"\bipdr\s+of\s+(mobile ?(?:no|number)?|msisdn|public ?ip ?v?[46]?|ip ?v?[46]?|imei|imsi)\s*:?\s*"
-                       r"([0-9A-Fa-f.:]+)\s+from\s+(.+?)\s+to\s+(.+?)\s*$", t, re.I)
+        # Airtel IPDR headings: "Dynamic IPDR OF Mobile No : 98.. from A to B", "Dynamic IPDR OF PUBLIC IP4 : 106.. from A to B",
+        #   "GPRS OF PRIVATE IP6 : 2401:4900:.. from A to B and  from C to D"
+        m2 = re.search(r"\b(?:ipdr|gprs|data(?: session)?s?)\s+(?:details\s+)?of\s+(mobile ?(?:no\.?|number)?|msisdn|(?:public|private)? ?ip ?v?[46]?|imei|imsi)"
+                       r"\s*:?\s*([0-9A-Fa-f.:]+)\s+from\s+(.+?)\s*$", t, re.I)
         if m2 and not m:
             what = re.sub(r"\s+", " ", m2.group(1)).upper()
             info.setdefault("Requested for", f"{what} {m2.group(2)}")
-            info.setdefault("Requested period", f"{m2.group(3)} to {m2.group(4)}")
+            parts = [re.split(r"\s+to\s+", x.strip(), maxsplit=1) for x in re.split(r"\s+and\s+(?:from\s+)?", m2.group(3), flags=re.I)]
+            info.setdefault("Requested period", "; ".join(" to ".join(x) for x in parts))
+            per = []
+            for x in parts:
+                a, b = (N.parse_datetime(x[0]), N.parse_datetime(x[1]) if len(x) > 1 else None)
+                if a:
+                    per.append([N.fmt_ts(a), N.fmt_ts(b or a)])
+            info["_periods"] = per
             info["_input"] = m2.group(2)
             info.setdefault("Report", "IPDR")
         elif m:
@@ -117,8 +126,10 @@ def parse_preamble(pre_rows: list[list[str]]) -> dict:
             info["Circle"] = t.strip().title()
     out: dict = {"fields": {k: v for k, v in info.items() if not k.startswith("_")}}
     if info.get("_input"):
-        out["input_value"] = info["_input"]
+        out["input_value"] = N.norm_ip(info["_input"]) if N.is_ipv6(info["_input"]) else info["_input"]
         out["input_type"] = classify_identifier(info["_input"])
+    if info.get("_periods"):
+        out["periods"] = info["_periods"]
     for k, v in info.items():
         kl = k.lower()
         if kl.startswith("input value") or kl in ("msisdn", "target", "target number", "imei", "cell id"):
@@ -142,6 +153,35 @@ def _is_data_row(r) -> bool:
     return len(cells) >= 2 and not FOOTER_RE.match(cells[0])
 
 
+_PRIVATE4 = re.compile(r"^(10\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)")
+
+
+def sniff_ip_columns(headers, rows, hr, mp: dict) -> dict:
+    """Columns not mapped by name whose *values* are IP addresses (e.g. a column just called "IP"):
+    IPv6 -> public IPv6, private/CGNAT IPv4 (10/8, 100.64/10, 172.16/12, 192.168/16) -> private IP, other IPv4 -> public IP.
+    Only fills fields that are still free."""
+    used = set(mp.values())
+    out: dict = {}
+    for i, h in enumerate(headers):
+        if not h or h in mp:
+            continue
+        vals = [N.clean(r[i]) for r in rows[hr + 1:hr + 201] if i < len(r) and _is_data_row(r) and N.clean(r[i])]
+        if len(vals) < 1:
+            continue
+        v6 = sum(1 for v in vals if N.is_ipv6(v))
+        v4 = [v for v in vals if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", v)]
+        if v6 >= 0.8 * len(vals):
+            f = "public_ip6"
+        elif len(v4) >= 0.8 * len(vals):
+            f = "private_ip" if sum(1 for v in v4 if _PRIVATE4.match(v)) >= 0.8 * len(v4) else "public_ip"
+        else:
+            continue
+        if f not in used:
+            out[h] = f
+            used.add(f)
+    return out
+
+
 OPERATORS = [(r"airtel|bharti", "Airtel"), (r"\bjio\b|reliance", "Jio"), (r"vodafone|\bidea\b|\bvil\b|\bvi\b", "Vi (Vodafone Idea)"),
              (r"\bbsnl\b|bharat sanchar", "BSNL"), (r"\bmtnl\b", "MTNL")]
 KIND_FILENAME_HINTS = [("ipdr", r"\bipdr\b|\bgprs\b|\bdata ?session"), ("towerdump", r"tower.?dump|\bdump\b|\btd\b"),
@@ -162,7 +202,8 @@ def _detect_kind(headers, rows, hr, info, profile, filename):
     hint = next((k for k, rx in KIND_FILENAME_HINTS if re.search(rx, fname)), None)
     if (info.get("fields") or {}).get("Report") == "IPDR":
         hint = "ipdr"
-        reasons.append("File heading says IPDR" + (f" of {info['input_type']} {info.get('input_value')}" if info.get("input_type") else ""))
+        what = "IPv6" if N.is_ipv6(info.get("input_value") or "") else info.get("input_type")
+        reasons.append("File heading says IPDR" + (f" of {what} {info.get('input_value')}" if info.get("input_type") else ""))
     if profile:
         kind = profile["kind"]
         reasons.append(f"Columns match the known layout “{profile['name']}”")
@@ -178,6 +219,13 @@ def _detect_kind(headers, rows, hr, info, profile, filename):
                                    ("duration", r"dur"), ("call type", r"type|direction")) if re.search(rx, hs)]
             if got:
                 reasons.append("Has call-record columns: " + ", ".join(got))
+    # the heading says IPDR/GPRS: trust it when the IPDR columns are there (by name or by IP-looking values)
+    if hint == "ipdr" and kind != "ipdr" and not profile:
+        mp6 = mapping.auto_map(headers, "ipdr")
+        mp6.update(sniff_ip_columns(headers, rows, hr, mp6))
+        if not mapping.missing_required(mp6, "ipdr"):
+            kind = "ipdr"
+            reasons.append("Columns contain subscriber, session time and IP-address values")
     # if the guessed kind lacks required columns but another kind is complete, use that one
     if mapping.missing_required(mapping.auto_map(headers, kind) if not profile else profile["mapping"], kind):
         order = ([hint] if hint in ("cdr", "ipdr", "tower") else []) + ["cdr", "ipdr", "tower"]
@@ -229,6 +277,8 @@ def preview(path: str, kind: str | None = None, header_row: int | None = None, f
     else:
         profile = None
         mp = mapping.auto_map(headers, kind)
+    if kind == "ipdr":
+        mp.update(sniff_ip_columns(headers, rows, hr, mp))
     missing = mapping.missing_required(mp, kind)
     if missing:
         conf = "low"

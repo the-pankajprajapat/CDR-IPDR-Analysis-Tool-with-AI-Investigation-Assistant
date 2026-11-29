@@ -490,3 +490,47 @@ def test_airtel_ipdr_event_format(client, io_h):
     a = client.post(f"/api/cases/{cid}/assistant", json={"question": "Top contacts of 9000000003"}, headers=io_h).json()
     assert not a["supported"]   # no CDR -> says so clearly
     client.delete(f"/api/cases/{cid}", headers=login(client, "admin", "Admin@123"))
+
+
+GPRS_HEAD = (" Mobile No.,IP Address,IMEI,IMSI,Downlink Vol,Uplink Vol,Total Vol,Session Start Time,Session End Time, Pre/Post,"
+             "Roaming Circle,2g/4g/5g,ICR Operator Name,Home Circle,IP,  CGI Latitude, CGI Longitude, CGI")
+
+
+def test_airtel_gprs_ipv6_request(client, io_h):
+    """'GPRS OF PRIVATE IP6' files: one row per session; the requested address (logged by an app) usually differs from the
+    operator's record in the last four blocks - the same /64 network identifies the session. Synthetic data only."""
+    cid = client.post("/api/cases", json={"name": "IPv6 test"}, headers=io_h).json()["id"]
+    asked = "2401:4900:7e00:f6aa:e4de:f0ff:fed1:a7fd"
+    text = ("BHARTI AIRTEL LTD,,,\r\n,,,\r\nPan India,,,\r\n,,,\r\n"
+            f"GPRS OF PRIVATE IP6 : {asked} from 23-Jul-2026 14:03:29 to 23-Jul-2026 14:33:29 and  from 24-Jul-2026 10:00:00 to 24-Jul-2026 10:30:00,,,\r\n"
+            ",,,\r\n" + GPRS_HEAD + "\r\n"
+            "9000000077    ,100.67.62.178,8671580000000011    ,404701250000001,148536748,8544094,157080842,23-07-2026 13:56,23-07-2026 14:25,"
+            "Pre,RAJASTHAN,4G,,RAJASTHAN,2401:4900:7e00:f6aa:0:0:746b:b0b3,26.950822,72.649195,404-70-641-100000001\r\n"
+            # same /64 re-used by someone else days later - outside the requested periods
+            "9000000088,100.67.62.9,8671580000000099,404701250000009,1000,1000,2000,29-07-2026 08:00,29-07-2026 08:30,"
+            "Pre,RAJASTHAN,4G,,RAJASTHAN,2401:4900:7e00:f6aa:0:0:1:2,26.95,72.64,404-70-641-100000002\r\n"
+            ",,,\r\n This is System generated report, and needs no signature.,,,\r\n,,,\r\n 03-Aug-2026 10:39:33,,,\r\n")
+    r = client.post(f"/api/cases/{cid}/quick-import", files={"file": ("private_ip6_x_1.csv", text.encode())}, headers=io_h)
+    q = r.json()
+    assert q["status"] == "imported" and q["detected"]["kind"] == "ipdr", q
+    rep = q["report"]
+    assert rep["rows_imported"] == 2 and rep["rows_rejected"] == 0, rep          # footer + timestamp line skipped
+    assert rep["file_info"]["periods"] == [["2026-07-23 14:03:29", "2026-07-23 14:33:29"], ["2026-07-24 10:00:00", "2026-07-24 10:30:00"]]
+    req = client.get(f"/api/cases/{cid}/ipdr/summary", headers=io_h).json()["requests"][0]
+    assert req["ipv6"] and [h["msisdn"] for h in req["resolved"]] == ["9000000077"]
+    assert req["resolved"][0]["match"] == "same /64 network"
+    lk = client.get(f"/api/cases/{cid}/ipdr/lookup", params={"ip": asked, "ts": "2026-07-23T14:10:00"}, headers=io_h).json()
+    assert [m["msisdn"] for m in lk["strong"]] == ["9000000077"] and lk["strong"][0]["strength"] == "ipv6_prefix"
+    a = client.post(f"/api/cases/{cid}/assistant", json={"question": f"Who used IP {asked}?"}, headers=io_h).json()
+    assert "9000000077" in a["answer"] and "9000000088" not in a["answer"] and a["evidence"], a["answer"]
+
+    # unknown layout: column names that say nothing ("Address", "Addr2") - IP columns are recognised from their values
+    text2 = ("GPRS OF PRIVATE IP6 : 2401:4900:aaaa:bbbb::1 from 01-Aug-2026 10:00:00 to 01-Aug-2026 11:00:00\n\n"
+             "Subscriber No,Address,Addr2,Session Start Time,Session End Time\n"
+             "9000000099,10.20.30.40,2401:4900:aaaa:bbbb:0:0:5:6,01-Aug-2026 10:05:00,01-Aug-2026 10:40:00\n")
+    q = client.post(f"/api/cases/{cid}/quick-import", files={"file": ("export.csv", text2.encode())}, headers=io_h).json()
+    assert q["status"] == "imported" and q["detected"]["kind"] == "ipdr", q
+    s = client.get(f"/api/cases/{cid}/ipdr/summary", headers=io_h).json()
+    r2 = [x for x in s["requests"] if x["value"] == "2401:4900:aaaa:bbbb::1"][0]
+    assert [h["msisdn"] for h in r2["resolved"]] == ["9000000099"]
+    client.delete(f"/api/cases/{cid}", headers=login(client, "admin", "Admin@123"))
