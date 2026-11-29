@@ -13,6 +13,7 @@ an intent and parameters; every answer is still computed from the data by the en
 from __future__ import annotations
 
 import json
+import logging
 import re
 import urllib.error
 import urllib.request
@@ -20,7 +21,7 @@ import urllib.request
 from .. import settings
 
 INTENTS = ["top", "common", "between", "window", "number", "first_last", "summary", "night", "location", "colocation",
-           "devices", "towerdump", "gaps", "unusual", "ip", "apps", "explain_network", "explain_activity", "help", "unknown"]
+           "devices", "towerdump", "gaps", "risk_rank", "unusual", "ip", "apps", "explain_network", "explain_activity", "help", "unknown"]
 
 PROMPT = """You route questions from police investigators about telecom call records (CDR/IPDR) to analysis functions.
 Return ONLY a JSON object: {{"intent": one of {intents}, "parties": [10-digit phone numbers mentioned or implied by suspect label], "start": "YYYY-MM-DD HH:MM:SS" or null, "end": same or null}}.
@@ -28,6 +29,7 @@ Suspects: {suspects}
 Question: {q}"""
 
 TIMEOUT = 20
+logger = logging.getLogger(__name__)
 
 
 def config() -> dict:
@@ -86,17 +88,39 @@ def chat(cfg: dict, messages: list[dict]) -> str:
 
 def route_with(cfg: dict, question: str, suspects: list[dict]) -> dict | None:
     content = chat(cfg, [{"role": "user", "content": PROMPT.format(intents=INTENTS, suspects=json.dumps(suspects), q=question)}])
-    m = re.search(r"\{.*\}", content, re.S)
-    out = json.loads(m.group(0)) if m else None
-    return out if out and out.get("intent") in INTENTS else None
+    # Accept a JSON object even when the model wraps it in Markdown or a short preamble.
+    start = content.find("{")
+    if start < 0:
+        return None
+    try:
+        out, _ = json.JSONDecoder().raw_decode(content[start:])
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(out, dict) or out.get("intent") not in INTENTS:
+        return None
+    parties = out.get("parties") or []
+    if not isinstance(parties, list):
+        parties = []
+    out["parties"] = [re.sub(r"\D", "", str(n))[-10:] for n in parties
+                      if re.fullmatch(r"(?:\+?91[ -]?)?[6-9]\d{4}[ -]?\d{5}", str(n))]
+    for key in ("start", "end"):
+        value = out.get(key)
+        if value is not None and not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", str(value)):
+            out[key] = None
+    return out
 
 
 def route(question: str, suspects: list[dict]) -> dict | None:
     if not enabled():
         return None
     try:
-        return route_with(config(), question, suspects)
-    except Exception:
+        result = route_with(config(), question, suspects)
+        if result is None:
+            logger.warning("AI question router returned an invalid intent payload")
+        return result
+    except Exception as exc:
+        # Preserve deterministic fallback, but make provider failures visible in server logs.
+        logger.warning("AI question routing failed: %s", exc)
         return None
 
 
