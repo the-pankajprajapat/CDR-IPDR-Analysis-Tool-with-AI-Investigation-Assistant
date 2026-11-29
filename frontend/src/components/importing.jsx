@@ -12,7 +12,7 @@ export const KIND_HELP = {
 }
 const INFO_SKIP = /^(report generated|total records|disclaimer)/i
 // informational validation messages: expected in normal files, no action needed
-export const NOTE_TYPES = new Set(['non_standard_number', 'footer_lines', 'cross_file_duplicate', 'requested_by_device'])
+export const NOTE_TYPES = new Set(['non_standard_number', 'footer_lines', 'cross_file_duplicate', 'requested_by_device', 'ipv6_only'])
 export const realWarnings = (rep) => (rep?.warnings || []).filter((w) => !NOTE_TYPES.has(w.type))
 export const warnCount = (rep) => realWarnings(rep).reduce((a, w) => a + w.count, 0)
 
@@ -60,6 +60,7 @@ export function ImportReport({ rep }) {
       </div>
       <FileInfo info={rep.file_info} />
       {rep.overlap_with?.length > 0 && <div className="alert info small">Overlaps with already-imported file(s): {rep.overlap_with.map((o) => `${o.file} (${o.records} identical records skipped)`).join('; ')}. Only the new records from this file were added.</div>}
+      {rep.ipdr && <div className="small">IPDR: <b>{rep.ipdr.subscribers}</b> subscriber(s), <b>{rep.ipdr.sessions.toLocaleString()}</b> session(s){rep.ipdr.events ? <> in <b>{rep.ipdr.events.toLocaleString()}</b> connection records</> : null}{rep.ipdr.ipv6_only ? <>, {rep.ipdr.ipv6_only.toLocaleString()} IPv6-only</> : null}, {rep.ipdr.cells} cell(s) with location</div>}
       {rep.dump && <div className="small">Tower dump: <b>{rep.dump.unique_numbers}</b> unique numbers, <b>{rep.dump.unique_imeis}</b> handsets, cells {rep.dump.cells.map((c) => c.cell_id).join(', ')}</div>}
       {rep.targets?.length > 0 && <div className="small">Target number(s): <span className="mono">{rep.targets.join(', ')}</span> {rep.date_range && <span className="muted">· {rep.date_range[0]} → {rep.date_range[1]}</span>}</div>}
       <div className="small muted mono">SHA-256: {rep.sha256}</div>
@@ -309,6 +310,7 @@ export function QuickImport({ caseId, ensureCase, autoStart = true, initialFiles
                     {warnCount(rep) ? <> · <span style={{ color: '#b45309' }}>{warnCount(rep).toLocaleString()} warnings</span></> : (!rep.rows_rejected ? <> · <span style={{ color: 'var(--green)' }}>no problems found</span></> : null)}
                     {rep.targets?.length ? <> · number(s) <span className="mono">{rep.targets.join(', ')}</span></> : null}
                     {rep.dump ? <> · {rep.dump.unique_numbers} numbers on site</> : null}
+                    {rep.ipdr ? <> · {rep.ipdr.subscribers} subscriber(s), {rep.ipdr.sessions.toLocaleString()} session(s)</> : null}
                     {rep.overlap_with?.length ? <> · {rep.overlap_with.reduce((a, o) => a + o.records, 0)} rows already in another file</> : null}
                     {x.result.new_suspects?.length ? <> · added as {x.result.new_suspects.map((s) => `${s.label}${s.name ? ' ' + s.name : ''}`).join(', ')}</> : null}
                   </div>

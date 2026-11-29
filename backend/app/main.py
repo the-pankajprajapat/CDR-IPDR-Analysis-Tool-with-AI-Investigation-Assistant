@@ -495,7 +495,14 @@ async def upload(cid: int, request: Request, file: UploadFile = File(...), user=
 
 def _label_targets(cid: int, rep: dict) -> list[dict]:
     """Add newly seen CDR target numbers as suspects S1, S2... (name taken from the file header when present)."""
-    if rep.get("kind") != "cdr" or not rep.get("targets"):
+    if rep.get("kind") == "ipdr":
+        # an IPDR requested for a mobile number: that number is a target (IPDRs of a public IP list many users - skip)
+        info = rep.get("file_info") or {}
+        num = normalize.norm_number(info.get("input_value"))[0] if info.get("input_type") == "MSISDN" else None
+        if not num or num not in {x.get("msisdn") for x in rep.get("subscribers") or []}:
+            return []
+        rep = {**rep, "targets": [num]}
+    elif rep.get("kind") != "cdr" or not rep.get("targets"):
         return []
     existing = db.query("SELECT label, number FROM suspects WHERE case_id=?", (cid,))
     have = {s["number"] for s in existing}
@@ -755,6 +762,11 @@ def api_ipdr_lookup(request: Request, cid: int = Depends(_case), ip: str = Query
     if ts and len(ts) == 16:
         ts += ":00"
     return A.ip_lookup(cid, ip.strip(), ts, port, tolerance)
+
+
+@app.get("/api/cases/{cid}/ipdr/cells")
+def api_ipdr_cells(cid: int = Depends(_case), msisdn: str = Query(...), start: str | None = None, end: str | None = None):
+    return A.ipdr_cells(cid, msisdn, start, end)
 
 
 @app.get("/api/cases/{cid}/ipdr/apps")

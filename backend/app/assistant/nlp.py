@@ -59,6 +59,16 @@ MON_RE = "|".join(sorted(MONTHS, key=len, reverse=True))
 
 PHONE_RE = re.compile(r"(?<![\d.])(?:\+?91[\s-]?|0)?([6-9]\d{4}[\s-]?\d{5})(?![\d.])")
 IP_RE = re.compile(r"(?<![\d.])((?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3})(?::(\d{1,5}))?(?![\d.])")
+IP6_RE = re.compile(r"(?<![0-9a-f:])\[?([0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7})\]?(?![0-9a-f:])", re.I)
+
+
+def _valid6(v: str) -> bool:
+    import ipaddress
+    try:
+        ipaddress.IPv6Address(v)
+        return v.count(":") >= 2 and not re.fullmatch(r"\d{1,2}:\d{2}(:\d{2})?", v)
+    except ValueError:
+        return False
 PORT_RE = re.compile(r"\bport\s*(?:no\.?|number)?\s*[:#]?\s*(\d{1,5})\b")
 
 
@@ -185,6 +195,7 @@ def extract_window(p: Parsed, default_year: int):
     # avoid phone numbers / IPs being read as times or dates
     masked = PHONE_RE.sub(lambda m: "#" * len(m.group(0)), t)
     masked = IP_RE.sub(lambda m: "#" * len(m.group(0)), masked)
+    masked = IP6_RE.sub(lambda m: "#" * len(m.group(0)) if _valid6(m.group(1)) else m.group(0), masked)
     masked = re.sub(r"\b(top|last|first)\s+\d+\b", lambda m: "#" * len(m.group(0)), masked)
     masked = re.sub(r"\bs\s?-?\d\b", lambda m: "#" * len(m.group(0)), masked)
     dates = _extract_dates(masked, default_year)
@@ -269,7 +280,11 @@ def parse(question: str, suspects: list[dict], target_numbers: list[str], defaul
     p = Parsed(raw=question, text=text, lang=lang)
 
     # IPs / port first so their digits are not mistaken for phone numbers
-    for m in IP_RE.finditer(text):
+    for m in IP6_RE.finditer(text):
+        if _valid6(m.group(1)):
+            p.ips.append(m.group(1))
+    text_wo6 = IP6_RE.sub(lambda m: "#" * len(m.group(0)) if _valid6(m.group(1)) else m.group(0), text)
+    for m in IP_RE.finditer(text_wo6):
         p.ips.append(m.group(1))
         if m.group(2):
             p.port = int(m.group(2))

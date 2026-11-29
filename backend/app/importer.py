@@ -69,6 +69,8 @@ def classify_identifier(v: str) -> str | None:
     s = N.clean(v).replace(" ", "")
     if not s:
         return None
+    if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", s) or N.is_ipv6(s):
+        return "PUBLIC IP"
     d = re.sub(r"\D", "", s)
     if re.search(r"[A-Za-z]", s) or "-" in s:
         return "CELL ID"
@@ -97,7 +99,15 @@ def parse_preamble(pre_rows: list[list[str]]) -> dict:
     singles = [N.clean(c) for r in pre_rows for c in r[:1] if c and len([x for x in r if x and str(x).strip()]) == 1]
     for t in singles:
         m = re.search(r"details of\s+(cell ?id|msisdn|mobile(?: no)?|imei|imsi)\s*'?([^'\s]+)'?\s+from\s+'?([^']+?)'?\s+to\s+'?([^']+?)'?\s*$", t, re.I)
-        if m:
+        m2 = re.search(r"\bipdr\s+of\s+(mobile ?(?:no|number)?|msisdn|public ?ip ?v?[46]?|ip ?v?[46]?|imei|imsi)\s*:?\s*"
+                       r"([0-9A-Fa-f.:]+)\s+from\s+(.+?)\s+to\s+(.+?)\s*$", t, re.I)
+        if m2 and not m:
+            what = re.sub(r"\s+", " ", m2.group(1)).upper()
+            info.setdefault("Requested for", f"{what} {m2.group(2)}")
+            info.setdefault("Requested period", f"{m2.group(3)} to {m2.group(4)}")
+            info["_input"] = m2.group(2)
+            info.setdefault("Report", "IPDR")
+        elif m:
             info.setdefault("Requested for", f"{m.group(1).upper()} {m.group(2)}")
             info.setdefault("Requested period", f"{m.group(3)} to {m.group(4)}")
             info["_input"] = m.group(2)
@@ -121,9 +131,15 @@ def parse_preamble(pre_rows: list[list[str]]) -> dict:
     return out
 
 
+FOOTER_RE = re.compile(r"^\s*(this is (a )?system generated|system generated|disclaimer|note\s*:|end of (the )?report|"
+                       r"\*{3,}|-{5,}|page \d+ of)", re.I)
+
+
 def _is_data_row(r) -> bool:
-    """Footer/comment lines (e.g. 'Disclaimer : system generated data') have at most one non-empty cell."""
-    return sum(1 for c in r if c and str(c).strip()) >= 2
+    """Footer/comment lines (e.g. 'Disclaimer : system generated data', 'This is System generated report, and needs no
+    signature.') are not data: at most one non-empty cell, or a typical footer sentence."""
+    cells = [str(c).strip() for c in r if c and str(c).strip()]
+    return len(cells) >= 2 and not FOOTER_RE.match(cells[0])
 
 
 OPERATORS = [(r"airtel|bharti", "Airtel"), (r"\bjio\b|reliance", "Jio"), (r"vodafone|\bidea\b|\bvil\b|\bvi\b", "Vi (Vodafone Idea)"),
@@ -144,6 +160,9 @@ def _detect_kind(headers, rows, hr, info, profile, filename):
     reasons: list[str] = []
     fname = filename.lower().replace("_", " ").replace("-", " ")
     hint = next((k for k, rx in KIND_FILENAME_HINTS if re.search(rx, fname)), None)
+    if (info.get("fields") or {}).get("Report") == "IPDR":
+        hint = "ipdr"
+        reasons.append("File heading says IPDR" + (f" of {info['input_type']} {info.get('input_value')}" if info.get("input_type") else ""))
     if profile:
         kind = profile["kind"]
         reasons.append(f"Columns match the known layout “{profile['name']}”")
@@ -583,58 +602,98 @@ def _import_tdump(case_id, file_id, data, idx, header_row, rep: Report, _target)
 
 
 def _import_ipdr(case_id, file_id, data, idx, header_row, rep: Report, _target):
+    """IPDR rows. Two layouts are common:
+    - one row per session (start, end, volume of that session)
+    - one row per connection *event* inside a session (Airtel/LEA format: Event_Start_Time + Session_Start/End_Time +
+      Charging_ID; the session volume is repeated on every event row).
+    For event rows start_ts = event time and end_ts = session end, so 'which subscriber held IP:port at time T'
+    checks the connection itself; volumes are later counted once per session (session_id)."""
     out = []
     subs: Counter = Counter()
+    sessions: dict = {}
     min_ts = max_ts = None
+    has_event = "event_ts" in idx
+    v6_only = 0
     for i, r in enumerate(data):
-        if not any(c.strip() for c in r):
+        if not _is_data_row(r):
             continue
         rn = _file_row(header_row, i)
-        st = N.parse_datetime(_get(r, idx, "start_ts"))
+        sess_st = N.parse_datetime(_get(r, idx, "start_ts")) if "start_ts" in idx else None
+        ev = N.parse_datetime(_get(r, idx, "event_ts")) if has_event else None
+        st = ev or sess_st
         if st is None:
-            rep.reject("Missing or invalid session start time", rn)
+            rep.reject("Missing or invalid session/event time", rn)
             continue
         en = N.parse_datetime(_get(r, idx, "end_ts")) if "end_ts" in idx else None
         if "end_ts" in idx and en is None:
             rep.warn("missing_end", rn, "Session end missing/invalid - treated as instantaneous.")
         if en and en < st:
-            rep.warn("end_before_start", rn, "Session end is before start - end ignored.")
+            if has_event and sess_st and en >= sess_st:
+                rep.warn("event_after_end", rn, "Event time is after the session end - session end ignored for this row.")
+            else:
+                rep.warn("end_before_start", rn, "Session end is before start - end ignored.")
             en = None
         pub = N.norm_ip(_get(r, idx, "public_ip"))
+        pub6 = N.norm_ip(_get(r, idx, "public_ip6"))
         priv = N.norm_ip(_get(r, idx, "private_ip"))
-        if not pub and not priv:
+        if pub6 and not N.is_ipv6(pub6):
+            pub6 = ""
+        if pub and N.is_ipv6(pub) and not pub6:   # an IPv6 address in the 'public IP' column
+            pub, pub6 = "", pub
+        if not pub and not priv and not pub6:
             rep.reject("Missing IP address", rn)
             continue
+        if not pub and pub6:
+            v6_only += 1
         port = N.to_int(_get(r, idx, "public_port"))
         if "public_port" in idx and port is None:
-            # IP:port combined in the public IP column?
             raw = N.clean(_get(r, idx, "public_ip"))
-            if ":" in raw:
+            if raw.count(":") == 1:   # IPv4:port in one column
                 port = N.to_int(raw.rsplit(":", 1)[1])
-        if "public_port" in idx and port is None:
+        if "public_port" in idx and port is None and pub:
             rep.warn("missing_port", rn, "Public port missing - CGNAT correlation for this row relies on IP + time only.")
         msisdn, mk = N.norm_number(_get(r, idx, "msisdn"))
         if mk in ("empty", "invalid"):
             rep.warn("missing_msisdn", rn, "Subscriber MSISDN missing/invalid.")
-        dip = N.norm_ip(_get(r, idx, "dest_ip"))
+        dip = N.norm_ip(_get(r, idx, "dest_ip")) or N.norm_ip(_get(r, idx, "dest_ip6"))
         dport = N.to_int(_get(r, idx, "dest_port"))
+        sid = N.clean(_get(r, idx, "session_id")) or None
+        lat, lon = _latlon(r, idx)
         subs[msisdn] += 1
+        if sid:
+            sessions.setdefault((msisdn, sid, sess_st), 0)
         min_ts = st if min_ts is None or st < min_ts else min_ts
         max_ts = st if max_ts is None or st > max_ts else max_ts
         out.append((case_id, file_id, rn, msisdn or None, N.clean(_get(r, idx, "imsi")) or None,
                     N.clean(_get(r, idx, "imei")) or None, priv or None, pub or None, port, dip or None, dport,
                     N.fmt_ts(st), N.fmt_ts(en) if en else None, N.to_int(_get(r, idx, "bytes_up")),
                     N.to_int(_get(r, idx, "bytes_down")), N.norm_cell(_get(r, idx, "cell_id")) or None,
-                    N.clean(_get(r, idx, "apn")) or None, classify(dip, dport) if (dip or dport) else None))
+                    N.clean(_get(r, idx, "apn")) or None, classify(dip, dport) if (dip or dport) else None,
+                    pub6 or None, N.ip6_prefix(pub6), sid, N.fmt_ts(sess_st) if (has_event and sess_st) else None,
+                    lat, lon, N.clean(_get(r, idx, "rat")).upper() or None))
+    if v6_only:
+        rep.warn("ipv6_only", 0, f"{v6_only} row(s) have only an IPv6 address (no public IPv4) - they are matched by IPv6 "
+                                 "address / /64 prefix in the IP lookup.")
     with db.tx() as conn:
         conn.executemany(
             "INSERT INTO ipdr (case_id, file_id, row_no, msisdn, imsi, imei, private_ip, public_ip, public_port, dest_ip, "
-            "dest_port, start_ts, end_ts, bytes_up, bytes_down, cell_id, apn, service) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "dest_port, start_ts, end_ts, bytes_up, bytes_down, cell_id, apn, service, public_ip6, ip6_prefix, session_id, "
+            "session_start, lat, lon, rat) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             out,
         )
-    return {"imported": len(out), "targets": [s for s, _ in subs.most_common() if s],
-            "extra": {"subscribers": [{"msisdn": s, "sessions": c} for s, c in subs.most_common()],
-                      "date_range": [N.fmt_ts(min_ts) if min_ts else None, N.fmt_ts(max_ts) if max_ts else None]}}
+        # cells with coordinates become tower references for the case (map / location of IPDR sessions)
+        inline = {}
+        for row in out:
+            if row[15] and row[22] is not None and row[23] is not None:
+                inline.setdefault(row[15], (row[2], row[22], row[23]))
+        known = {r[0] for r in conn.execute("SELECT cell_id FROM towers WHERE case_id=?", (case_id,))}
+        conn.executemany("INSERT INTO towers (case_id, file_id, row_no, cell_id, lat, lon, address, operator) VALUES (?,?,?,?,?,?,?,?)",
+                         [(case_id, file_id, rn, c, la, lo, None, "from IPDR") for c, (rn, la, lo) in inline.items() if c not in known])
+    extra = {"subscribers": [{"msisdn": s, "sessions": c} for s, c in subs.most_common(50)],
+             "date_range": [N.fmt_ts(min_ts) if min_ts else None, N.fmt_ts(max_ts) if max_ts else None],
+             "ipdr": {"subscribers": len(subs), "events": len(out) if has_event else None,
+                      "sessions": len(sessions) if sessions else len(out), "ipv6_only": v6_only, "cells": len(inline)}}
+    return {"imported": len(out), "targets": [s for s, _ in subs.most_common() if s][:50], "extra": extra}
 
 
 def _import_towers(case_id, file_id, data, idx, header_row, rep: Report, _target):

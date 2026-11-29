@@ -150,9 +150,17 @@ CREATE TABLE IF NOT EXISTS ipdr (
     bytes_down INTEGER,
     cell_id TEXT,
     apn TEXT,
-    service TEXT
+    service TEXT,
+    public_ip6 TEXT,
+    ip6_prefix TEXT,
+    session_id TEXT,
+    session_start TEXT,
+    lat REAL,
+    lon REAL,
+    rat TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_ipdr_case_pub ON ipdr(case_id, public_ip, start_ts);
+CREATE INDEX IF NOT EXISTS ix_ipdr_case_ip6 ON ipdr(case_id, ip6_prefix);
 CREATE INDEX IF NOT EXISTS ix_ipdr_case_msisdn ON ipdr(case_id, msisdn, start_ts);
 
 CREATE TABLE IF NOT EXISTS towers (
@@ -307,6 +315,11 @@ def _add_columns(conn: sqlite3.Connection):
         conn.execute("ALTER TABLE cdr ADD COLUMN loc_approx INTEGER NOT NULL DEFAULT 0")
     if cols and "loc_note" not in cols:
         conn.execute("ALTER TABLE cdr ADD COLUMN loc_note TEXT")
+    icols = {r[1] for r in conn.execute("PRAGMA table_info(ipdr)")}
+    for col, typ in (("public_ip6", "TEXT"), ("ip6_prefix", "TEXT"), ("session_id", "TEXT"), ("session_start", "TEXT"),
+                     ("lat", "REAL"), ("lon", "REAL"), ("rat", "TEXT")):
+        if icols and col not in icols:
+            conn.execute(f"ALTER TABLE ipdr ADD COLUMN {col} {typ}")
     conn.commit()
 
 

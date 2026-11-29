@@ -414,3 +414,79 @@ def test_autodetect_file_formats(client, io_h):
                              ("empty.csv", b"  \n", "empty")):
         r = client.post(f"/api/cases/{cid}/quick-import", files={"file": (name, data)}, headers=io_h)
         assert r.status_code == 400 and word in r.json()["detail"], r.text
+
+
+# --- Airtel IPDR (LEA portal "Dynamic IPDR") layout - fully synthetic rows -------------------------------------
+IPDR_HEAD = ("MSISDN_userID,IMEI,IMSI,Downlink_Vol,Uplink_Vol,Event_Start_Time,Session_Start_Time,Session_End_Time,Pre_Post,"
+             "Roaming_Circle,ICR_Operator_Name,Home_Circle,Source_Public_IPv4,Source_Public_IPv6,Source_Public_Port,Destination_IP4,"
+             "Destination_IP6,Destination_Port,Source_Private_IPV4,Source_Handset_Port,Duration,Charging_ID,Access_Point_Name,"
+             "PACO_GW_IP,2g/4g/5g,  CGI Latitude, CGI Longitude, CGI")
+
+
+def _ipdr_row(msisdn, imei, ev, s_start, s_end, ip4, ip6, port, dst4, dst6, dport, cid, cgi, down=5000000, up=200000):
+    return (f"{msisdn},{imei},404700000000001,{down},{up},{ev},{s_start},{s_end},Pre,RAJASTHAN,,RAJASTHAN,{ip4},{ip6},{port},{dst4},"
+            f"{dst6},{dport},100.64.1.2,40000,600,{cid},airtelgprs.com,10.0.0.1,4G,26.912400,75.787300,{cgi}")
+
+
+def test_airtel_ipdr_event_format(client, io_h):
+    cid = client.post("/api/cases", json={"name": "IPDR test"}, headers=io_h).json()["id"]
+    # 1) IPDR requested for a public IP: several CGNAT users share 49.36.200.10 with different ports
+    rows = [_ipdr_row("9000000001", "350000000000011", "01-Jan-2026 10:00:00", "01-Jan-2026 09:50:00", "01-Jan-2026 10:20:00",
+                      "49.36.200.10", "", 41000, "157.240.1.35", "", 443, 111, "404-70-1-100"),
+            _ipdr_row("9000000001", "350000000000011", "01-Jan-2026 10:00:05", "01-Jan-2026 09:50:00", "01-Jan-2026 10:20:00",
+                      "49.36.200.10", "", 41001, "142.250.1.1", "", 443, 111, "404-70-1-100"),
+            _ipdr_row("9000000002", "350000000000022", "01-Jan-2026 10:00:00", "01-Jan-2026 09:40:00", "01-Jan-2026 10:30:00",
+                      "49.36.200.10", "", 52000, "8.8.8.8", "", 53, 222, "404-70-1-200"),
+            "",
+            "This is System generated report and doesn't require signature."]
+    text = ("BHARTI AIRTEL LTD\n\nPan India\n\nDynamic IPDR OF PUBLIC IP4 : 49.36.200.10 from 01-Jan-2026 10:00:00 to "
+            "01-Jan-2026 10:01:00\n\n" + IPDR_HEAD + "\n" + "\n".join(rows) + "\n")
+    r = client.post(f"/api/cases/{cid}/quick-import", files={"file": ("public_ip4_49.36.200.10_1.csv", text.encode())}, headers=io_h)
+    assert r.status_code == 200, r.text
+    q = r.json()
+    rep = q["report"]
+    assert q["status"] == "imported" and q["detected"]["kind"] == "ipdr" and q["detected"]["confidence"] == "high"
+    assert rep["rows_imported"] == 3 and rep["rows_rejected"] == 0, rep   # footer line is skipped, not rejected
+    assert rep["file_info"]["input_type"] == "PUBLIC IP" and rep["file_info"]["input_value"] == "49.36.200.10"
+    assert rep["ipdr"]["subscribers"] == 2 and rep["ipdr"]["sessions"] == 2
+
+    # 2) IPDR requested for a mobile number: IPv6-only records, volumes repeated per event
+    v6 = "2401:4900:1c2a:5e01:0:0:1a2b:3c4d"
+    rows = [_ipdr_row("9000000003", "350000000000033", f"02-Jan-2026 11:00:0{i}", "02-Jan-2026 10:00:00", "02-Jan-2026 12:00:00",
+                      "", v6, 33000 + i, "", "2a03:2880:f12d:83:face:b00c:0:25de", 443, 333, "404-70-1-300", down=8000000, up=100000)
+            for i in range(4)]
+    text = ("BHARTI AIRTEL LTD\n\nPan India\n\nDynamic IPDR OF Mobile No : 9000000003 from 02-Jan-2026 00:00:00 to "
+            "03-Jan-2026 00:00:00\n\n" + IPDR_HEAD + "\n" + "\n".join(rows) + "\n")
+    r = client.post(f"/api/cases/{cid}/quick-import?label_targets=true", files={"file": ("IP 9000000003.csv", text.encode())}, headers=io_h)
+    q = r.json()
+    assert q["status"] == "imported" and q["report"]["rows_imported"] == 4, q
+    assert q["report"]["file_info"]["input_type"] == "MSISDN"
+    assert any(w["type"] == "ipv6_only" for w in q["report"]["warnings"])
+    assert q.get("new_suspects"), q   # the requested mobile number becomes a target
+
+    s = client.get(f"/api/cases/{cid}/ipdr/summary", headers=io_h).json()
+    sub = {x["msisdn"]: x for x in s["subscribers"]}
+    assert sub["9000000003"]["down"] == 8000000      # counted once per session, not 4 x
+    assert {x["type"] for x in s["requests"]} == {"PUBLIC IP", "MSISDN"}
+
+    # IPv4 + port + time -> exactly one subscriber
+    lk = client.get(f"/api/cases/{cid}/ipdr/lookup", params={"ip": "49.36.200.10", "port": 52000, "ts": "2026-01-01T10:00:00"}, headers=io_h).json()
+    assert {m["msisdn"] for m in lk["strong"]} == {"9000000002"}
+    # IPv6 (written compressed) -> the subscriber; another address in the same /64 still points to the same session
+    lk = client.get(f"/api/cases/{cid}/ipdr/lookup", params={"ip": "2401:4900:1c2a:5e01::1a2b:3c4d"}, headers=io_h).json()
+    assert [b["msisdn"] for b in lk["by_subscriber"]] == ["9000000003"]
+    lk = client.get(f"/api/cases/{cid}/ipdr/lookup", params={"ip": "2401:4900:1c2a:5e01::99", "ts": "2026-01-02T11:00:00", "tolerance": 600}, headers=io_h).json()
+    assert [b["msisdn"] for b in lk["by_subscriber"]] == ["9000000003"]
+
+    apps = client.get(f"/api/cases/{cid}/ipdr/apps", params={"msisdn": "9000000001"}, headers=io_h).json()
+    assert any("Meta" in a["service"] for a in apps) and any("Google" in a["service"] for a in apps)
+    cells = client.get(f"/api/cases/{cid}/ipdr/cells", params={"msisdn": "9000000003"}, headers=io_h).json()
+    assert cells["cells"][0]["lat"] and cells["cells"][0]["cell_id"] == "404-70-1-300"
+
+    a = client.post(f"/api/cases/{cid}/assistant", json={"question": "Who used IP 2401:4900:1c2a:5e01::1a2b:3c4d?"}, headers=io_h).json()
+    assert "9000000003" in a["answer"] and a["evidence"]
+    a = client.post(f"/api/cases/{cid}/assistant", json={"question": "Summary of the case"}, headers=io_h).json()
+    assert a["supported"] and "IPDR" in a["answer"]
+    a = client.post(f"/api/cases/{cid}/assistant", json={"question": "Top contacts of 9000000003"}, headers=io_h).json()
+    assert not a["supported"]   # no CDR -> says so clearly
+    client.delete(f"/api/cases/{cid}", headers=login(client, "admin", "Admin@123"))

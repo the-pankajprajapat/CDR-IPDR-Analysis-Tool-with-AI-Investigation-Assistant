@@ -48,23 +48,47 @@ CDR_FIELDS: dict[str, tuple[str, list[str], list[str]]] = {
                  "tower address", "bts address"], [r"\baddress\b", r"\blocation\b"]),
 }
 
+IP4 = r"\bip ?(v ?4|4)?\b"   # "ip", "ipv4", "ip4", "ip v4"
+IP6 = r"\bip ?(v ?6|6)\b"
 IPDR_FIELDS: dict[str, tuple[str, list[str], list[str]]] = {
-    "msisdn": ("MSISDN / subscriber", ["msisdn", "mobile number", "subscriber", "subscriber number", "user id", "calling number"], [r"\bmsisdn\b", r"\bsubscriber\b"]),
+    "msisdn": ("MSISDN / subscriber", ["msisdn", "mobile number", "subscriber", "subscriber number", "user id", "calling number",
+                                      "msisdn userid", "msisdn user id"], [r"\bmsisdn", r"\bsubscriber\b"]),
     "imsi": ("IMSI", ["imsi"], [r"\bimsi\b"]),
     "imei": ("IMEI", ["imei", "imei sv", "imeisv"], [r"\bimei"]),
     "private_ip": ("Private / source IP", ["private ip", "source ip", "src ip", "private ip address", "framed ip", "ue ip",
-                    "source ip address"], [r"\bprivate\b.*\bip\b", r"\b(source|src)\b.*\bip\b", r"\bframed\b"]),
-    "public_ip": ("Public IP (NAT)", ["public ip", "public ip address", "nat ip", "translated ip", "public_ip", "natted ip"], [r"\bpublic\b.*\bip\b", r"\bnat\b.*\bip\b", r"\btranslated\b.*\bip\b"]),
-    "public_port": ("Public / source port", ["public port", "nat port", "translated port", "source port", "src port", "public port start"], [r"\bpublic\b.*\bport\b", r"\bnat\b.*\bport\b", r"\b(source|src)\b.*\bport\b"]),
-    "dest_ip": ("Destination IP", ["destination ip", "dest ip", "dst ip", "destination ip address", "server ip", "remote ip"], [r"\b(destination|dest|dst)\b.*\bip\b", r"\bserver ip\b", r"\bremote ip\b"]),
+                    "source ip address", "source private ipv4", "source private ip", "private ipv4", "source private ip4"],
+                   [r"\bprivate\b.*" + IP4, r"\b(source|src)\b.*\bip\b", r"\bframed\b"]),
+    "public_ip": ("Public IP (NAT, IPv4)", ["public ip", "public ip address", "nat ip", "translated ip", "public_ip", "natted ip",
+                   "source public ipv4", "source public ip4", "source public ip", "public ipv4", "public ip4"],
+                  [r"\bpublic\b.*" + IP4, r"\bnat\b.*" + IP4, r"\btranslated\b.*" + IP4]),
+    "public_ip6": ("Public IPv6", ["source public ipv6", "source public ip6", "public ipv6", "public ip6", "ipv6 address",
+                    "source ipv6", "ue ipv6"], [r"\bpublic\b.*" + IP6, r"\b(source|ue)\b.*" + IP6]),
+    "public_port": ("Public / source port", ["public port", "nat port", "translated port", "source port", "src port",
+                     "public port start", "source public port"], [r"\bpublic\b.*\bport\b", r"\bnat\b.*\bport\b",
+                                                                   r"\b(source|src)\b.*\bport\b"]),
+    "dest_ip": ("Destination IP", ["destination ip", "dest ip", "dst ip", "destination ip address", "server ip", "remote ip",
+                 "destination ip4", "destination ipv4", "dest ipv4"], [r"\b(destination|dest|dst)\b.*" + IP4, r"\bserver ip\b",
+                                                                     r"\bremote ip\b"]),
+    "dest_ip6": ("Destination IPv6", ["destination ip6", "destination ipv6", "dest ipv6", "dst ipv6"],
+                 [r"\b(destination|dest|dst)\b.*" + IP6]),
     "dest_port": ("Destination port", ["destination port", "dest port", "dst port", "server port", "remote port"], [r"\b(destination|dest|dst)\b.*\bport\b"]),
     "start_ts": ("Session start", ["session start", "start time", "session start time", "start date time", "start datetime",
                   "begin time", "start"], [r"\bstart\b"]),
     "end_ts": ("Session end", ["session end", "end time", "session end time", "end date time", "stop time", "end"], [r"\b(end|stop)\b"]),
-    "bytes_up": ("Uplink bytes", ["uplink volume bytes", "uplink", "bytes up", "upload bytes", "uplink volume", "data up"], [r"\bup ?link\b", r"\bupload\b"]),
-    "bytes_down": ("Downlink bytes", ["downlink volume bytes", "downlink", "bytes down", "download bytes", "downlink volume", "data down"], [r"\bdown ?link\b", r"\bdownload\b"]),
-    "cell_id": ("Cell ID", ["cell id", "cgi", "cell global id", "ecgi", "first cell id"], [r"\bcell\b", r"\bcgi\b"]),
+    "event_ts": ("Event / connection time", ["event start time", "event time", "event start", "flow start time", "flow time",
+                  "record time", "event date time"], [r"\b(event|flow)\b.*\b(time|start)\b"]),
+    "session_id": ("Session / charging ID", ["charging id", "session id", "charging identifier", "accounting session id",
+                    "acct session id"], [r"\bcharging\b", r"\bsession id\b"]),
+    "bytes_up": ("Uplink bytes", ["uplink volume bytes", "uplink", "bytes up", "upload bytes", "uplink volume", "data up",
+                  "uplink vol"], [r"\bup ?link\b", r"\bupload\b"]),
+    "bytes_down": ("Downlink bytes", ["downlink volume bytes", "downlink", "bytes down", "download bytes", "downlink volume",
+                    "data down", "downlink vol"], [r"\bdown ?link\b", r"\bdownload\b"]),
+    "cell_id": ("Cell ID", ["cell id", "cgi", "cell global id", "ecgi", "first cell id"], [r"\bcell id\b", r"\bcgi$", r"\becgi\b"]),
+    "lat": ("Latitude", ["lat", "latitude", "cgi latitude", "cell latitude"], [r"\blat(itude)?\b"]),
+    "lon": ("Longitude", ["long", "longitude", "lon", "lng", "cgi longitude", "cell longitude"], [r"\b(lon|long|longitude|lng)\b"]),
     "apn": ("APN", ["apn", "access point name"], [r"\bapn\b"]),
+    "rat": ("Network (2G/3G/4G/5G)", ["2g 4g 5g", "2g 3g 4g", "2g 3g 4g 5g", "rat", "rat type", "network type", "technology"],
+            [r"\b[2345]g\b.*\b[2345]g\b", r"\brat\b"]),
 }
 
 TOWER_FIELDS: dict[str, tuple[str, list[str], list[str]]] = {
@@ -110,7 +134,7 @@ FIELD_IMPACT = {
 
 REQUIRED = {
     "cdr": [["datetime", "date"], ["other_number", "calling_number", "called_number"]],
-    "ipdr": [["public_ip", "private_ip"], ["start_ts"]],
+    "ipdr": [["public_ip", "public_ip6", "private_ip"], ["start_ts", "event_ts"]],
     "tower": [["cell_id"], ["lat", "latlon"], ["lon", "latlon"]],
     "towerdump": [["datetime", "date"], ["target_number", "calling_number"]],
 }
@@ -139,6 +163,13 @@ BUILTIN_PROFILES = [
         "Call Date": "date", "Call Time": "time", "Call Duration": "duration", "First BTS Location-Address": "address",
         "First Cell ID": "cell_first", "Last Cell ID": "cell_last", "Service Type (Voice/SMS)": "service", "IMEI": "imei",
         "IMSI": "imsi", "Roaming Circle Name": "roaming"}},
+    {"name": "Airtel IPDR (LEA portal format)", "kind": "ipdr", "mapping": {
+        "MSISDN_userID": "msisdn", "IMEI": "imei", "IMSI": "imsi", "Downlink_Vol": "bytes_down", "Uplink_Vol": "bytes_up",
+        "Event_Start_Time": "event_ts", "Session_Start_Time": "start_ts", "Session_End_Time": "end_ts",
+        "Source_Public_IPv4": "public_ip", "Source_Public_IPv6": "public_ip6", "Source_Public_Port": "public_port",
+        "Destination_IP4": "dest_ip", "Destination_IP6": "dest_ip6", "Destination_Port": "dest_port",
+        "Source_Private_IPV4": "private_ip", "Charging_ID": "session_id", "Access_Point_Name": "apn", "2g/4g/5g": "rat",
+        "CGI Latitude": "lat", "CGI Longitude": "lon", "CGI": "cell_id"}},
     {"name": "Cell-tower list (generic)", "kind": "tower", "mapping": {
         "Cell ID": "cell_id", "Latitude": "lat", "Longitude": "lon", "Site Address": "address", "Azimuth": "azimuth",
         "Operator": "operator"}},
@@ -212,7 +243,8 @@ def header_score(row: list[str]) -> int:
 def guess_kind(headers: list[str]) -> str:
     hs = [norm_header(h) for h in headers]
     joined = " | ".join(hs)
-    if re.search(r"\bpublic\b.*\bip\b|\bnat\b.*\bip\b|\bdestination\b.*\bip\b|\bprivate ip\b|\bsource ip\b", joined):
+    if re.search(r"\bpublic\b.*\bip ?(v ?[46]|[46])?\b|\bnat\b.*\bip\b|\bdestination\b.*\bip ?(v ?[46]|[46])?\b|\bprivate ipv?4?\b|"
+                 r"\bsource ip\b|\bcharging id\b|\baccess point name\b|\bapn\b", joined):
         return "ipdr"
     has_ll = any(h in ("lat", "latitude") for h in hs) and any(h in ("long", "longitude", "lon", "lng") for h in hs)
     has_party = re.search(r"party|calling|called|msisdn|target|other", joined)
