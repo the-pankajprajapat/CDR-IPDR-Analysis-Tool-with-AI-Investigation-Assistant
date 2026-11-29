@@ -179,5 +179,8 @@ Configuration (environment variables): `CDR_DATA_DIR` (database and uploads, def
 
 **Out of scope by design:** live interception, fetching real operator data, and treating AI output as a final conclusion.
 
+### Map background
+Maps use a street map from CARTO (OpenStreetMap data) by default. A **map-style button** (top-right of each map) switches between Street map, OpenStreetMap, Light, Satellite (Esri) and *No background (offline)*, and the choice is remembered. Tile images send only the site origin as `Referer`, because OpenStreetMap blocks requests without one ("Access blocked"). The rest of the app keeps `Referrer-Policy: no-referrer`. Without internet the background stays blank, but all markers, lines and tables still work.
+
 ### Data credits
 `backend/app/geodata/in_pincodes.tsv.gz`: India PIN-code / post-office coordinates from the India Post directory, published on data.gov.in under the Government Open Data License – India, as packaged by [indiapins](https://github.com/pawangeek/indiapins) (MIT). Outliers more than 25 km from a PIN's median were removed. Used only to estimate approximate tower areas.

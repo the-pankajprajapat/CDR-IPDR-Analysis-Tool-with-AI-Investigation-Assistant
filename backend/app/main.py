@@ -39,7 +39,7 @@ SKIP_AUDIT = re.compile(r"^/api/(auth/me|audit|health)")
 
 # Same-origin scripts/API only; map tiles from OpenStreetMap; inline styles are needed by Leaflet/Chart.js.
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-       "img-src 'self' data: blob: https://*.tile.openstreetmap.org; connect-src 'self'; "
+       "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://server.arcgisonline.com; connect-src 'self'; "
        "font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'")
 
 
