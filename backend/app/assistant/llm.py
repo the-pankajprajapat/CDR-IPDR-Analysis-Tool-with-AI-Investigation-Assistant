@@ -17,6 +17,7 @@ import logging
 import re
 import urllib.error
 import urllib.request
+from urllib.parse import quote
 
 from .. import settings
 
@@ -52,19 +53,67 @@ def model_name() -> str:
 
 
 def _post(cfg: dict, messages: list[dict], extra: dict | None = None) -> str:
+    if cfg["provider"] == "gemini":
+        # Use Google's native Gemini API rather than the OpenAI compatibility layer.
+        # This avoids compatibility-layer response-shape differences and uses the
+        # documented x-goog-api-key authentication header for AI Studio keys.
+        system_text = "\n".join(
+            str(m.get("content", "")) for m in messages if m.get("role") == "system"
+        ).strip()
+        contents = []
+        for message in messages:
+            role = message.get("role", "user")
+            if role == "system":
+                continue
+            text = str(message.get("content", ""))
+            if role not in ("user", "assistant"):
+                role = "user"
+            contents.append({
+                "role": "model" if role == "assistant" else "user",
+                "parts": [{"text": text}]
+            })
+        if system_text and contents:
+            contents[0]["parts"].insert(0, {"text": "Instructions:\n" + system_text})
+        body = {
+            "contents": contents,
+            "generationConfig": {
+                "temperature": 0,
+                "responseMimeType": "application/json"
+            }
+        }
+        url = "https://generativelanguage.googleapis.com/v1beta/models/" + quote(cfg["model"], safe="") + ":generateContent"
+        headers = {"Content-Type": "application/json"}
+        if cfg.get("key"):
+            headers["x-goog-api-key"] = cfg["key"]
+        req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers)
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
+            data = json.loads(response.read())
+        try:
+            parts = data["candidates"][0]["content"]["parts"]
+            content = "".join(part.get("text", "") for part in parts if isinstance(part, dict))
+        except (KeyError, IndexError, TypeError):
+            prompt_feedback = data.get("promptFeedback") or {}
+            block_reason = prompt_feedback.get("blockReason")
+            raise RuntimeError(
+                "Gemini returned no text" + (f" (block reason: {block_reason})" if block_reason else "")
+            ) from None
+        if not content.strip():
+            finish = (data.get("candidates") or [{}])[0].get("finishReason", "unknown")
+            raise RuntimeError(f"Gemini returned no text (finish reason: {finish})")
+        return content.strip()
+
     body = {"model": cfg["model"], "temperature": 0, "messages": messages, **(extra or {})}
     headers = {"Content-Type": "application/json"}
     if cfg.get("key"):
         headers["Authorization"] = f"Bearer {cfg['key']}"
     req = urllib.request.Request(cfg["url"], data=json.dumps(body).encode(), headers=headers)
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-        data = json.loads(r.read())
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
+        data = json.loads(response.read())
     try:
         message = data["choices"][0]["message"]
     except (KeyError, IndexError, TypeError):
-        raise RuntimeError("Gemini returned an unexpected response structure") from None
+        raise RuntimeError("The server answered, but not in the OpenAI chat-completions format") from None
     content = message.get("content") if isinstance(message, dict) else None
-    # Some OpenAI-compatible gateways return content as text parts rather than a plain string.
     if isinstance(content, list):
         content = "".join(
             part.get("text", "") if isinstance(part, dict) else str(part)
@@ -72,20 +121,13 @@ def _post(cfg: dict, messages: list[dict], extra: dict | None = None) -> str:
         )
     if not isinstance(content, str) or not content.strip():
         finish = (data.get("choices") or [{}])[0].get("finish_reason", "unknown")
-        raise RuntimeError(f"Gemini returned no text (finish reason: {finish})")
+        raise RuntimeError(f"The model returned no text (finish reason: {finish})")
     return content.strip()
 
 
 def chat(cfg: dict, messages: list[dict]) -> str:
-    """One chat-completions call. For Gemini 'thinking' models ask for low reasoning effort (faster); if the model does not
-    accept that option, retry without it. Raises RuntimeError with a readable message."""
+    """Call Gemini's native generateContent API or another provider's chat-completions API."""
     try:
-        if cfg["provider"] == "gemini":
-            try:
-                return _post(cfg, messages, {"reasoning_effort": "low"})
-            except urllib.error.HTTPError as e:
-                if e.code != 400:
-                    raise
         return _post(cfg, messages)
     except urllib.error.HTTPError as e:
         detail = ""
