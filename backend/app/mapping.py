@@ -12,6 +12,9 @@ import re
 
 from . import db
 
+# a single column holding "lat/long" (e.g. Airtel "First CGI Lat/Long": 26.553988/74.827298)
+LATLON_RE = r"\blat(itude)?\b.*\b(lon|long|longitude|lng)\b"
+
 # field -> (label, exact synonyms, regex patterns on normalised "words" header)
 CDR_FIELDS: dict[str, tuple[str, list[str], list[str]]] = {
     "target_number": ("Target / own number", ["target no", "target number", "target", "msisdn", "a party", "a party number",
@@ -39,6 +42,8 @@ CDR_FIELDS: dict[str, tuple[str, list[str], list[str]]] = {
     "roaming": ("Roaming", ["roaming nw", "roaming circle", "roaming", "roaming network", "circle"], [r"\broaming\b"]),
     "lat": ("Latitude", ["lat", "latitude", "cell lat"], [r"\blat(itude)?\b"]),
     "lon": ("Longitude", ["long", "longitude", "lon", "lng", "cell long"], [r"\b(lon|long|longitude|lng)\b"]),
+    "latlon": ("Latitude/Longitude (one column)", ["first cgi lat long", "lat long", "latitude longitude", "first cell lat long",
+               "cgi lat long", "first bts lat long", "lat lon", "cell lat long"], [LATLON_RE]),
     "address": ("Cell address", ["first cell id address", "site address", "cell address", "address", "location", "first cell address",
                  "tower address", "bts address"], [r"\baddress\b", r"\blocation\b"]),
 }
@@ -66,6 +71,7 @@ TOWER_FIELDS: dict[str, tuple[str, list[str], list[str]]] = {
     "cell_id": ("Cell ID", ["cell id", "cgi", "cell global id", "cellid", "cell_id", "site id"], [r"\bcell\b", r"\bcgi\b"]),
     "lat": ("Latitude", ["lat", "latitude"], [r"\blat(itude)?\b"]),
     "lon": ("Longitude", ["long", "longitude", "lon", "lng"], [r"\b(lon|long|longitude|lng)\b"]),
+    "latlon": ("Latitude/Longitude (one column)", ["lat long", "latitude longitude", "lat lon"], [LATLON_RE]),
     "address": ("Address", ["site address", "address", "location", "site name", "bts address"], [r"\baddress\b", r"\blocation\b"]),
     "azimuth": ("Azimuth", ["azimuth", "azm", "bearing"], [r"\bazimuth\b"]),
     "operator": ("Operator", ["operator", "tsp", "network"], [r"\boperator\b"]),
@@ -105,7 +111,7 @@ FIELD_IMPACT = {
 REQUIRED = {
     "cdr": [["datetime", "date"], ["other_number", "calling_number", "called_number"]],
     "ipdr": [["public_ip", "private_ip"], ["start_ts"]],
-    "tower": [["cell_id"], ["lat"], ["lon"]],
+    "tower": [["cell_id"], ["lat", "latlon"], ["lon", "latlon"]],
     "towerdump": [["datetime", "date"], ["target_number", "calling_number"]],
 }
 
@@ -167,7 +173,12 @@ def auto_map(headers: list[str], kind: str) -> dict[str, str]:
         h = norm_header(raw)
         if IGNORE_HEADER_RE.search(h):
             continue
+        both = bool(re.search(LATLON_RE, h))
         for f, (_, syns, pats) in fields.items():
+            if both and f in ("lat", "lon"):
+                continue  # a combined "Lat/Long" column is never just latitude or longitude
+            if f == "latlon" and re.search(r"\blast\b", h):
+                continue  # use the first-cell position
             sc = _field_score(h, syns, pats)
             if sc:
                 candidates.append((sc, -idx, raw, f))

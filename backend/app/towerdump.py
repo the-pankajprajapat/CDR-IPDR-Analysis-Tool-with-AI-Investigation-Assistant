@@ -17,7 +17,11 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 
-from . import db
+import json
+import re
+
+from . import db, geo_pin
+from . import normalize as N
 from .analysis import Ctx, is_night
 
 MAX_EV = 5
@@ -82,18 +86,26 @@ def analyse(case_id: int, start: str | None = None, end: str | None = None, min_
             im["numbers"].add(r["a_party"])
         if r["b_party"] and r["b_valid"]:
             n["b_parties"][r["b_party"]] += 1
-        pd = n["dumps"].setdefault(r["file_id"], {"file": d["file"], "first": r["ts"], "last": r["ts"], "records": 0, "ev": None})
+        pd = n["dumps"].setdefault(r["file_id"], {"file_id": r["file_id"], "file": d["file"], "first": r["ts"], "last": r["ts"],
+                                                  "records": 0, "ev": None})
         pd["records"] += 1
         pd["last"] = r["ts"]
         if pd["ev"] is None:
             pd["ev"] = ctx.ev(r, "tdump")
 
     dump_list = []
+    finfo = {f["id"]: json.loads(f["report_json"] or "{}").get("file_info") or {}
+             for f in db.query("SELECT id, report_json FROM files WHERE case_id=? AND kind='towerdump'", (case_id,))}
     for d in dumps.values():
         cells = d["cells"].most_common(5)
+        address = d["addresses"].most_common(1)[0][0] if d["addresses"] else None
+        site = _site_position(cells, tower_addr, address)
+        fields = (finfo.get(d["file_id"]) or {}).get("fields") or {}
         dump_list.append({"file_id": d["file_id"], "file": d["file"], "records": d["records"], "unique_numbers": len(d["numbers"]),
                           "unique_imeis": len(d["imeis"]), "first": d["first"], "last": d["last"],
-                          "cells": [c for c, _ in cells], "address": d["addresses"].most_common(1)[0][0] if d["addresses"] else None})
+                          "cells": [c for c, _ in cells], "address": address or site.get("place"), **site,
+                          "operator": fields.get("Operator"),
+                          "requested": _period(fields.get("Requested period") or fields.get("Date Range"))})
     dump_list.sort(key=lambda x: x["first"])
 
     # ---------------------------------------------------------------- multi-dump presence
@@ -160,6 +172,34 @@ def analyse(case_id: int, start: str | None = None, end: str | None = None, min_
     }
 
 
+def _period(v: str | None) -> str | None:
+    """'24-Sep-2026 11:00:00 to 24-Sep-2026 14:00:00' / '2026-09-24 11:00:00 to ...' -> '2026-09-24 11:00 → 14:00'."""
+    if not v:
+        return None
+    parts = re.split(r"\s+to\s+", str(v).strip(), maxsplit=1, flags=re.I)
+    if len(parts) != 2:
+        return v
+    a, b = N.parse_datetime(parts[0]), N.parse_datetime(parts[1])
+    if not a or not b:
+        return v
+    a, b = N.fmt_ts(a)[:16], N.fmt_ts(b)[:16]
+    return f"{a} → {b[11:] if a[:10] == b[:10] else b}"
+
+
+def _site_position(cells, tower_addr: dict, address: str | None) -> dict:
+    """Map position of a dump site: exact from the cell coordinates, else approximate from the address PIN code."""
+    for c, _ in cells:
+        t = tower_addr.get(c)
+        if t and t["lat"] is not None:
+            near = geo_pin.nearest(t["lat"], t["lon"])
+            return {"lat": t["lat"], "lon": t["lon"], "approx": 0,
+                    "place": t["address"] or (f"{near[0]} (≈{near[1]} km, from cell GPS)" if near else f"{t['lat']:.5f}, {t['lon']:.5f}")}
+    hit = geo_pin.locate(address)
+    if hit:
+        return {"lat": hit[0], "lon": hit[1], "approx": hit[2], "place": hit[3]}
+    return {"lat": None, "lon": None, "approx": 0, "place": None}
+
+
 def numbers_in_dumps(case_id: int, start: str | None = None, end: str | None = None, number: str | None = None) -> list[dict]:
     """Presence list (per number) - used by the records page / assistant."""
     ctx = Ctx(case_id)
@@ -190,6 +230,7 @@ def _num_out(ctx: Ctx, n: dict) -> dict:
         "number": n["number"], "label": ctx.short(n["number"]), "is_suspect": n["number"] in ctx.suspects,
         "records": n["records"], "dump_count": len(n["dumps"]), "first": n["first"], "last": n["last"],
         "night": n.get("night", 0), "cells": sorted(n["cells"])[:10], "imeis": sorted(n["imeis"])[:5],
-        "per_dump": [{"file": v["file"], "first": v["first"], "last": v["last"], "records": v["records"]} for v in n["dumps"].values()],
+        "per_dump": [{"file_id": v.get("file_id"), "file": v["file"], "first": v["first"], "last": v["last"], "records": v["records"]}
+                     for v in n["dumps"].values()],
         "evidence": [v["ev"] for v in n["dumps"].values() if v["ev"]][:MAX_EV],
     }

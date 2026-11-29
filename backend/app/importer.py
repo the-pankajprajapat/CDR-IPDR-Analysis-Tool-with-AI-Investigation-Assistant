@@ -133,7 +133,23 @@ def parse_preamble(pre_rows: list[list[str]]) -> dict:
         if not key or len(key) > 60:
             continue
         info[key] = N.clean(cells[1])
-    out: dict = {"fields": info}
+    # free-text title lines, e.g. Airtel:  BHARTI AIRTEL LIMITED / RAJASTHAN /
+    #   Call Details of CELL ID '404-70-1402-164110430' from '24-Sep-2026 11:00:00' to '24-Sep-2026 14:00:00'
+    singles = [N.clean(c) for r in pre_rows for c in r[:1] if c and len([x for x in r if x and str(x).strip()]) == 1]
+    for t in singles:
+        m = re.search(r"details of\s+(cell ?id|msisdn|mobile(?: no)?|imei|imsi)\s*'?([^'\s]+)'?\s+from\s+'?([^']+?)'?\s+to\s+'?([^']+?)'?\s*$", t, re.I)
+        if m:
+            info.setdefault("Requested for", f"{m.group(1).upper()} {m.group(2)}")
+            info.setdefault("Requested period", f"{m.group(3)} to {m.group(4)}")
+            info["_input"] = m.group(2)
+        elif re.search(r"\b(limited|ltd|telecom|infocomm|airtel|jio|vodafone|bsnl|idea)\b", t, re.I):
+            info.setdefault("Operator", t.strip())
+        elif re.fullmatch(r"[A-Za-z &().-]{3,40}", t.strip()) and "Circle" not in info:
+            info["Circle"] = t.strip().title()
+    out: dict = {"fields": {k: v for k, v in info.items() if not k.startswith("_")}}
+    if info.get("_input"):
+        out["input_value"] = info["_input"]
+        out["input_type"] = classify_identifier(info["_input"])
     for k, v in info.items():
         kl = k.lower()
         if kl.startswith("input value") or kl in ("msisdn", "target", "target number", "imei", "cell id"):
@@ -247,6 +263,8 @@ def import_file(case_id: int, path: str, filename: str, kind: str, col_map: dict
         raise
 
     present = set(idx.keys())
+    if "latlon" in present:
+        present |= {"lat", "lon"}
     missing_fields = [{"field": f, "label": mapping.FIELDS_BY_KIND[kind][f][0], "impact": msg}
                       for f, msg in mapping.FIELD_IMPACT[kind].items() if f not in present]
     if kind == "cdr" and "lat" in missing_fields and "cell_first" not in present:
@@ -276,6 +294,18 @@ def import_file(case_id: int, path: str, filename: str, kind: str, col_map: dict
     resolve_locations(case_id)
     report["file_id"] = file_id
     return report
+
+
+def _latlon(row, idx):
+    """(lat, lon) from separate latitude/longitude columns or one combined 'lat/long' column."""
+    lat, lon = N.to_float(_get(row, idx, "lat")), N.to_float(_get(row, idx, "lon"))
+    if (lat is None or lon is None) and "latlon" in idx:
+        ll = N.split_latlon(_get(row, idx, "latlon"))
+        if ll:
+            return ll
+    if lat is not None and lon is not None and -90 <= lat <= 90 and -180 <= lon <= 180 and not (lat == 0 and lon == 0):
+        return lat, lon
+    return None, None
 
 
 def _get(row, idx, field):
@@ -412,8 +442,7 @@ def _import_cdr(case_id, file_id, data, idx, header_row, rep: Report, target_ove
         max_ts = ts if max_ts is None or ts > max_ts else max_ts
         out.append((case_id, file_id, rn, target, other, 1 if ok in ("mobile", "landline") else 0, direction, service,
                     N.fmt_ts(ts), dur, cell_f or None, cell_l or None, imei or None, imsi or None,
-                    N.clean(_get(r, idx, "roaming")) or None, N.to_float(_get(r, idx, "lat")),
-                    N.to_float(_get(r, idx, "lon")), N.clean(_get(r, idx, "address")) or None))
+                    N.clean(_get(r, idx, "roaming")) or None, *_latlon(r, idx), N.clean(_get(r, idx, "address")) or None))
 
     with db.tx() as conn:
         conn.executemany(
@@ -448,6 +477,7 @@ def _import_tdump(case_id, file_id, data, idx, header_row, rep: Report, _target)
     out, seen = [], set()
     a_parties: Counter = Counter()
     cells: Counter = Counter()
+    coords: dict = {}
     imeis = set()
     min_ts = max_ts = None
     for i, r in enumerate(data):
@@ -477,8 +507,15 @@ def _import_tdump(case_id, file_id, data, idx, header_row, rep: Report, _target)
         if dur is not None and dur < 0:
             rep.warn("negative_duration", rn, "Negative duration - stored as empty.")
             dur = None
-        cell = N.norm_cell(_get(r, idx, "cell_first"))
+        raw_cell = N.clean(_get(r, idx, "cell_first"))
+        cell = N.norm_cell(raw_cell)
+        if raw_cell and not cell and raw_cell.strip("-"):
+            rep.warn("incomplete_cell", rn, "Cell ID incomplete (e.g. '404-70--') - record kept, cell treated as unknown.")
         imei = "".join(ch for ch in N.clean(_get(r, idx, "imei")) if ch.isdigit())
+        if cell and cell not in coords:
+            lat, lon = _latlon(r, idx)
+            if lat is not None:
+                coords[cell] = (rn, lat, lon, N.clean(_get(r, idx, "address")) or None)
         key = (a, b or None, N.fmt_ts(ts), direction, dur)
         if key in seen:
             rep.warn("duplicate", rn, "Exact duplicate record - not imported again.")
@@ -502,9 +539,15 @@ def _import_tdump(case_id, file_id, data, idx, header_row, rep: Report, _target)
         conn.executemany(
             "INSERT INTO tdump (case_id, file_id, row_no, a_party, b_party, b_valid, direction, service, ts, duration, cell_id, "
             "imei, imsi, roaming, address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", out)
+        # cells whose coordinates are given in the dump become (exact) tower references for the case
+        for cell, (rn, lat, lon, addr) in coords.items():
+            if not conn.execute("SELECT 1 FROM towers WHERE case_id=? AND cell_id=?", (case_id, cell)).fetchone():
+                conn.execute("INSERT INTO towers (case_id, file_id, row_no, cell_id, lat, lon, address, operator) "
+                             "VALUES (?,?,?,?,?,?,?,?)", (case_id, file_id, rn, cell, lat, lon, addr, "from tower dump"))
     extra = {"date_range": [N.fmt_ts(min_ts) if min_ts else None, N.fmt_ts(max_ts) if max_ts else None],
              "dump": {"unique_numbers": len(a_parties), "unique_imeis": len(imeis),
-                      "cells": [{"cell_id": c, "records": n} for c, n in cells.most_common(10)]}}
+                      "cells": [{"cell_id": c, "records": n, "lat": coords.get(c, (0, None))[1],
+                                 "lon": coords.get(c, (0, None, None))[2]} for c, n in cells.most_common(10)]}}
     return {"imported": len(out), "targets": [], "extra": extra}
 
 
@@ -570,7 +613,7 @@ def _import_towers(case_id, file_id, data, idx, header_row, rep: Report, _target
             continue
         rn = _file_row(header_row, i)
         cell = N.norm_cell(_get(r, idx, "cell_id"))
-        lat, lon = N.to_float(_get(r, idx, "lat")), N.to_float(_get(r, idx, "lon"))
+        lat, lon = _latlon(r, idx)
         if not cell:
             rep.reject("Missing cell ID", rn)
             continue

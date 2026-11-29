@@ -300,3 +300,34 @@ def test_approx_location_from_pin_code(client, io_h, tmp_path):
     assert d["targets"] and d["with_cell"] > 0
     assert d["located"] == d["approx_located"] > 0  # no cell-site list -> approximate only
     assert all(t["approx"] for t in d["targets"][0]["towers"] if t["lat"] is not None)
+
+
+AIRTEL_TD = (
+    "BHARTI AIRTEL LIMITED \n\nRAJASTHAN \n\n"
+    "Call Details of CELL ID '404-70-1402-111' from '24-Sep-2026 11:00:00' to '24-Sep-2026 14:00:00' \n\n"
+    "Target No,Call Type,TOC,B Party No,LRN No,LRN TSP-LSA,Date,Time,Dur(s),First CGI Lat/Long,First CGI,Last CGI Lat/Long,Last CGI,"
+    "SMSC No,Service Type,IMEI,IMSI\n"
+    "'9000000001',OUT,Pre,'9000000002',3091,RJIL-RJ,'24/09/2026',11:00:19,43,26.553988/74.827298,404-70-1402-111,26.553988/74.827298,404-70-1402-111,'-',Voice,'352103032206035','404709649435600'\n"
+    "'9000000003',SMT,Post,'CP-RCHRGE-S',,-,'24/09/2026',11:00:59,0,26.553988/74.827298,404-70-1402-111,,---,'919001800111',SMS,'868337568470295','404702648142988'\n"
+    "'9000000001',OUT-CC,Pre,'9000000004',4102,VODA-RJ,'24/09/2026',12:12:30,240,,404-70--,,---,'-',Voice,'352103032206035','404709649435600'\n"
+    "\nThis is System generated report and needs no signature. Report generated on: 14-Oct-2026 11:42\n"
+)
+
+
+def test_airtel_tower_dump_with_latlong(client, io_h, tmp_path):
+    cid = client.post("/api/cases", json={"name": "Airtel TD"}, headers=io_h).json()["id"]
+    p = tmp_path / "404_70_1402_111_01.csv"
+    p.write_text(AIRTEL_TD)
+    with open(p, "rb") as f:
+        r = client.post(f"/api/cases/{cid}/quick-import", files={"file": (p.name, f)}, headers=io_h).json()
+    assert r["status"] == "imported" and r["report"]["kind"] == "towerdump", r
+    rep = r["report"]
+    assert rep["rows_imported"] == 3 and rep["mapping"]["First CGI Lat/Long"] == "latlon"
+    assert rep["file_info"]["input_type"] == "CELL ID" and rep["file_info"]["fields"]["Operator"] == "BHARTI AIRTEL LIMITED"
+    assert {w["type"] for w in rep["warnings"]} >= {"incomplete_cell"}
+    td = client.get(f"/api/cases/{cid}/towerdump", headers=io_h).json()
+    site = td["dumps"][0]
+    assert abs(site["lat"] - 26.553988) < 1e-6 and site["approx"] == 0 and site["requested"] == "2026-09-24 11:00 → 14:00"
+    recs = client.get(f"/api/cases/{cid}/records", params={"kind": "tdump"}, headers=io_h).json()
+    rows = recs.get("rows", recs.get("records", []))
+    assert any(x.get("direction") == "OUT" and x.get("duration") == 240 for x in rows)

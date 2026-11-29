@@ -154,6 +154,7 @@ def norm_direction(v) -> str | None:
     s = clean(v).lower()
     if not s:
         return None
+    s = re.sub(r"[-_ ]?(cc|cf|conf)$", "", s) or s  # e.g. OUT-CC / IN-CC (conference / forwarded legs)
     if s in IN_TOKENS or s.startswith(("incom", "mtc", "mt ", "mt-", "mt_")) or s.endswith(("_in", "-mt", " in", " mt")):
         return "IN"
     if s in OUT_TOKENS or s.startswith(("outg", "moc", "mo ", "mo-", "mo_")) or s.endswith(("_out", "-mo", " out", " mo")):
@@ -175,7 +176,21 @@ def norm_service(call_type_val=None, service_val=None) -> str:
 
 def norm_cell(v) -> str:
     s = clean(v).upper().replace(" ", "")
+    # placeholders / incomplete global IDs such as "-", "---", "NA", "404-70--" carry no location
+    if not re.search(r"[0-9A-Z]", s) or s in ("NA", "N/A", "NULL", "NONE") or s.endswith("-") or "--" in s:
+        return ""
     return s
+
+
+def split_latlon(v):
+    """'26.553988/74.827298' or '26.55,74.82' -> (lat, lon); None if not a valid pair."""
+    m = re.match(r"^\s*(-?\d{1,2}(?:\.\d+)?)\s*[/,;| ]\s*(-?\d{1,3}(?:\.\d+)?)\s*$", clean(v))
+    if not m:
+        return None
+    lat, lon = float(m.group(1)), float(m.group(2))
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
+        return None
+    return lat, lon
 
 
 def norm_ip(v) -> str:
