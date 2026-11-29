@@ -52,7 +52,7 @@ IP4 = r"\bip ?(v ?4|4)?\b"   # "ip", "ipv4", "ip4", "ip v4"
 IP6 = r"\bip ?(v ?6|6)\b"
 IPDR_FIELDS: dict[str, tuple[str, list[str], list[str]]] = {
     "msisdn": ("MSISDN / subscriber", ["msisdn", "mobile number", "subscriber", "subscriber number", "user id", "calling number",
-                                      "msisdn userid", "msisdn user id"], [r"\bmsisdn", r"\bsubscriber\b"]),
+                                      "msisdn userid", "msisdn user id", "mobile no", "mobile"], [r"\bmsisdn", r"\bsubscriber\b"]),
     "imsi": ("IMSI", ["imsi"], [r"\bimsi\b"]),
     "imei": ("IMEI", ["imei", "imei sv", "imeisv"], [r"\bimei"]),
     "private_ip": ("Private / source IP", ["private ip", "source ip", "src ip", "private ip address", "framed ip", "ue ip",
@@ -170,6 +170,10 @@ BUILTIN_PROFILES = [
         "Destination_IP4": "dest_ip", "Destination_IP6": "dest_ip6", "Destination_Port": "dest_port",
         "Source_Private_IPV4": "private_ip", "Charging_ID": "session_id", "Access_Point_Name": "apn", "2g/4g/5g": "rat",
         "CGI Latitude": "lat", "CGI Longitude": "lon", "CGI": "cell_id"}},
+    {"name": "Airtel GPRS / IPDR sessions (IP or IPv6 request)", "kind": "ipdr", "mapping": {
+        "Mobile No.": "msisdn", "IP Address": "private_ip", "IMEI": "imei", "IMSI": "imsi", "Downlink Vol": "bytes_down",
+        "Uplink Vol": "bytes_up", "Session Start Time": "start_ts", "Session End Time": "end_ts", "2g/4g/5g": "rat",
+        "IP": "public_ip", "CGI Latitude": "lat", "CGI Longitude": "lon", "CGI": "cell_id"}},
     {"name": "Cell-tower list (generic)", "kind": "tower", "mapping": {
         "Cell ID": "cell_id", "Latitude": "lat", "Longitude": "lon", "Site Address": "address", "Azimuth": "azimuth",
         "Operator": "operator"}},

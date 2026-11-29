@@ -159,6 +159,16 @@ Real IPDR files from the LEA portal start with a few lines such as *BHARTI AIRTE
 
 Typical speed: about 70,000 rows (23 MB) import in about 8 seconds.
 
+### IPDR requested for an IPv6 address (Airtel “GPRS OF PRIVATE IP6”)
+
+When a social-media or e-mail company gives you an **IPv6** address, the operator replies with a short file such as `private_ip6_2401.4900.….csv`. Its heading reads *GPRS OF PRIVATE IP6 : 2401:4900:… from A to B* (sometimes *… and from C to D*), and it has **one row per data session** (`Mobile No.`, `IP Address`, `IMEI`, `Session Start/End Time`, `IP`, `CGI …`).
+
+* The app reads the address and **every requested period** from the heading.
+* **Why the address in the file often looks different:** the operator gives each data session its own *IPv6 /64 network* (the first four blocks, e.g. `2401:4900:7ee0:f621`). The phone then picks the last four blocks itself, and that full address is what the app company logs. So the operator's record often matches only in the first four blocks. The app treats **the same /64 network during the requested period** as identifying the subscriber session, and tells you whether it was an *exact address* or a *same /64 network* match.
+* The IPDR page lists each IPv6 request with its result, for example *IPv6 2401:4900:7ee0:f621:… → 73xxxxxxxx (same /64 network)*. You can also ask the assistant: *“Who used 2401:4900:7ee0:f621:e4de:f0ff:fed1:a7fd?”*. If no time is given, it uses the requested period from the file.
+* These files have no destination IP/port, so **app usage cannot be worked out from them**. The app says so instead of guessing.
+* For layouts the app does not know, columns with vague names (e.g. just “IP”) are recognised from their **values**: IPv6 → public IPv6, private/CGNAT IPv4 → private IP, other IPv4 → public IP.
+
 - **LEA-portal CDR exports** (metadata block, `Target / A Party Number`, `'`-prefixed values, `dd/mm/yyyy`, alphanumeric cell IDs, `A2P`/`P2P` SMS, sender IDs such as `AX-EBILLS-T`, *Disclaimer* footer) match the built-in profile **LEA portal CDR (Indian TSP format)**. Routing columns (LRN, SMS centre, switch/TG) are deliberately not mapped.
 - A CDR requested **by IMEI** often repeats records already present in the CDR of the number. These are reported as *cross-file duplicates* and not imported twice. Only the new numbers are added, so a SIM swap shows up under **IMEI / SIM**.
 - Such exports contain tower addresses but **no latitude/longitude**. The map still works. Each tower is placed **approximately** at the locality or PIN-code centre found in its address, using an offline India PIN-code table bundled in `backend/app/geodata/`. No internet lookup is made. These positions are drawn with dashed circles and labelled *approx.* in the map, the assistant and the reports. Upload a cell-site reference file with the same cell IDs for exact positions; it automatically replaces the approximations.

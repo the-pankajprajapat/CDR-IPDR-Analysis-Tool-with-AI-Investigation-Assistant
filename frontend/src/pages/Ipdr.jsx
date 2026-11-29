@@ -7,7 +7,7 @@ import { addBasemap } from '../components/basemap.js'
 const STRENGTH = {
   strong: ['green', 'STRONG – IP + port + time'],
   ipv6_exact: ['green', 'Exact IPv6 address'],
-  ipv6_prefix: ['blue', 'Same IPv6 /64 (same session)'],
+  ipv6_prefix: ['green', 'Same IPv6 /64 network (same session)'],
   ip_time: ['amber', 'IP + time (no port)'],
   port_mismatch: ['', 'Same IP, different port'],
   ip_only: ['', 'IP only'],
@@ -77,7 +77,7 @@ export default function Ipdr({ ctx }) {
   useEffect(() => {
     if (sum.data && !form) {
       const s = sum.data.sample
-      const req = (sum.data.requests || []).find((r) => r.type === 'PUBLIC IP')
+      const req = (sum.data.requests || []).find((r) => r.type === 'PUBLIC IP' && !r.ipv6) || (sum.data.requests || []).find((r) => r.type === 'PUBLIC IP')
       setForm({ ip: req?.value || s?.public_ip || '', port: req ? '' : (s?.public_port ?? ''), ts: req ? '' : toLocal(s?.start_ts), tolerance: 60 })
     }
   }, [sum.data])
@@ -101,16 +101,22 @@ export default function Ipdr({ ctx }) {
       {S.requests?.length > 0 && (
         <Card title="IPDR files in this case">
           <Table rows={S.requests} columns={[
-            { label: 'Requested for', render: (r) => <><span className="badge blue">{r.type === 'PUBLIC IP' ? 'Public IP' : r.type}</span> <span className="mono">{r.value}</span></> },
+            { label: 'Requested for', render: (r) => <><span className="badge blue">{r.ipv6 ? 'IPv6' : r.type === 'PUBLIC IP' ? 'Public IP' : r.type}</span> <span className="mono small">{r.value}</span></> },
             { label: 'Period', render: (r) => <span className="small">{r.period || '—'}</span> },
-            { label: 'Subscribers', key: 'subscribers' },
+            { label: 'Result', render: (r) => (r.ipv6
+              ? (r.resolved?.length
+                ? r.resolved.map((h) => <div key={h.msisdn}><a href="#" onClick={(e) => { e.preventDefault(); setSub(h.msisdn) }}><Num n={h.msisdn} label={L_} /></a> <span className={'badge ' + (h.exact ? 'green' : 'blue')} title={h.exact ? 'The exact address is in the operator record' : 'Same /64 network: the operator gives one /64 to one data session; the handset picks the last part of the address itself'}>{h.match}</span></div>)
+                : <span className="badge amber">no session in period</span>)
+              : r.type === 'PUBLIC IP' ? <span className="small">{r.subscribers} subscriber(s) shared it</span> : <span className="small">{r.subscribers} subscriber</span>) },
             { label: 'Records', render: (r) => r.rows.toLocaleString() },
             { label: 'File', render: (r) => <span className="small muted">{r.file}</span> },
-            { label: '', render: (r) => r.type === 'PUBLIC IP'
+            { label: '', render: (r) => r.type === 'PUBLIC IP' && !r.ipv6
               ? <button className="btn sm primary" onClick={() => { const nf = { ...f, ip: r.value, port: '', ts: '' }; setForm(nf); lookup(nf) }}>Who used this IP?</button>
-              : <button className="btn sm" onClick={() => setSub(r.value)}>Show usage</button> },
+              : r.ipv6 ? <button className="btn sm" onClick={() => { const nf = { ...f, ip: r.value, port: '', ts: '' }; setForm(nf); lookup(nf) }}>Details</button>
+                : <button className="btn sm" onClick={() => setSub(r.value)}>Show usage</button> },
           ]} />
-          <div className="small muted" style={{ marginTop: 6 }}>An IPDR <b>of a public IP</b> lists every subscriber that shared that address (CGNAT) in the period – add the exact time and source port from the service provider's log to pin down one subscriber.</div>
+          {S.requests.some((r) => r.ipv6) && <div className="small muted" style={{ marginTop: 6 }}><b>IPv6:</b> the operator gives each data session its own <i>/64 network</i> (the first four blocks, e.g. 2401:4900:7ee0:f621). The address an app logs is chosen by the handset inside that network, so it often differs from the operator's record in the last four blocks – a match on the same /64 during the requested period identifies the subscriber session.</div>}
+          <div className="small muted" style={{ marginTop: 6 }}>An IPDR <b>of a public IPv4</b> lists every subscriber that shared that address (CGNAT) in the period – add the exact time and source port from the service provider's log to pin down one subscriber.</div>
         </Card>
       )}
 
@@ -127,7 +133,8 @@ export default function Ipdr({ ctx }) {
         <ErrorBox error={err} />
         {res && (
           <div style={{ marginTop: 10 }} className="col">
-            {res.strong_total > 0 && res.ts ? <div className="alert ok"><b>Match:</b> {[...new Set(res.strong.map((m) => m.label))].join(', ')} held {res.ip}{res.port ? ' port ' + res.port : ''} at {res.ts}{res.ipv6 ? ' (IPv6 addresses belong to one subscriber session)' : ''}.</div>
+            {res.strong_total > 0 && res.ts ? <div className="alert ok"><b>Match:</b> {[...new Set(res.strong.map((m) => m.label))].join(', ')} held {res.ip}{res.port ? ' port ' + res.port : ''} at {res.ts}{res.ipv6 ? (res.strong.some((m) => m.strength === 'ipv6_prefix') ? ' (same IPv6 /64 network – one /64 belongs to one data session)' : ' (exact IPv6 address)') : ''}.</div>
+              : !res.ts && res.ipv6 && res.by_subscriber.length === 1 ? <div className="alert ok"><b>Match:</b> {res.by_subscriber[0].label} used {res.ip} or its /64 network ({res.by_subscriber[0].first} → {res.by_subscriber[0].last}). Add the time from the app's log to confirm the exact session.</div>
               : !res.ts && rows.length ? <div className="alert info">{res.by_subscriber.length} subscriber(s) used {res.ip} in the uploaded IPDR ({res.matching_rows.toLocaleString()} records). Add a time{res.ipv6 ? '' : ' and source port'} to identify one subscriber.</div>
                 : res.port && rows.length ? <div className="alert warn">No record with this exact port. {res.by_subscriber.length} subscriber(s) shared the IP at that time with other ports (other CGNAT users).</div>
                   : rows.length ? <div className="alert warn">{res.by_subscriber.length} subscriber(s) used this IP at that time. {res.ipv6 ? '' : 'Without the source port they cannot be told apart (CGNAT).'}</div>
@@ -184,6 +191,7 @@ export default function Ipdr({ ctx }) {
       )}
 
       <Card title={`App / service usage indicators ${sub ? '– ' + L_(sub) : '(all subscribers)'}`} actions={<span className="row">{sub && <button className="btn sm" onClick={() => setSub(null)}>Show all</button>}<button className="btn sm primary" onClick={() => ctx.ask(`What apps did ${sub || ctx.targets[0]?.number || S.subscribers[0]?.msisdn} use?`)}>✦ Ask</button></span>}>
+        {sub && !apps.loading && appRows.length === 0 && <div className="alert warn small" style={{ marginBottom: 8 }}>This subscriber's IPDR has only session records (no destination IP / port columns – e.g. Airtel “GPRS” format), so app usage cannot be worked out. Ask the operator for the IPDR with destination details.</div>}
         <div className="alert info small" style={{ marginBottom: 8 }}>Derived from destination IP ranges of known providers (IPv4 and IPv6) and well-known ports. Shared cloud/CDN IPs host many services – treat as indicators, not proof.</div>
         <div className="grid" style={{ gridTemplateColumns: '280px minmax(0,1fr)' }}>
           <ChartBox type="doughnut" height={240} data={{ labels: Object.keys(bySvc), datasets: [{ data: Object.values(bySvc), backgroundColor: COLORS.concat(['#94a3b8', '#64748b', '#f472b6', '#a3e635']) }] }} options={{ plugins: { legend: { display: false } } }} />

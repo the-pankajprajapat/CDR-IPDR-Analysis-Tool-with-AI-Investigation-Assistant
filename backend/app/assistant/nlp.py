@@ -46,10 +46,10 @@ HINDI_STOP = ["दिखाओ", "दिखाएं", "दिखाइए", "�
 HINGLISH = [
     (r"\bsabse (zyada|jyada|jada|adhik)\b", " most "), (r"\b(zyada|jyada)\b", " most "), (r"\bbaat\b", " calls "),
     (r"\braat\b", " night "), (r"\b(beech|bich)\b", " between "), (r"\bkitni baar\b", " how many "),
-    (r"\b(kaun|kon)\b", " who "), (r"\b(kahan|kaha)\b", " where "), (r"\b(badla|badli|badal)\b", " change "),
+    (r"\b(kaun|kon|kisne|kisn[ea])\b", " who "), (r"\b(use|istemal|upyog) (kiya|kiye|ki|karta|karti|kar raha)\b", " used "), (r"\b(kahan|kaha)\b", " where "), (r"\b(badla|badli|badal)\b", " change "),
     (r"\b(dikhao|batao|bataiye|dikhaiye)\b", " show "), (r"\bsath\b", " together "), (r"\baam\b", " common "),
 ]
-HINGLISH_MARKERS = re.compile(r"\b(sabse|zyada|jyada|baat|raat|beech|kitni|kaun|kahan|dikhao|batao|ka|ki|ke|mein|se|hai)\b")
+HINGLISH_MARKERS = re.compile(r"\b(sabse|zyada|jyada|baat|raat|beech|kitni|kaun|kisne|kahan|dikhao|batao|kiya|kiye|ka|ki|ke|mein|se|ne|hai)\b")
 
 MONTHS = {m: i + 1 for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july", "august",
                                            "september", "october", "november", "december"])}
