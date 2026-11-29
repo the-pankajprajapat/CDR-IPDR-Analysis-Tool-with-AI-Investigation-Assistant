@@ -84,7 +84,7 @@ export default function Cases({ user, onOpen, onLogout }) {
         <img src="/favicon.svg" width="30" alt="" />
         <div><b>CDR / IPDR Analysis</b><div className="small" style={{ color: '#94a3b8' }}>AI Investigation Assistant</div></div>
         <div className="spacer" />
-        {user.permissions.includes('manage_users') && <button className="btn sm ghost" onClick={() => setAdmin(true)}>⚙ Users & activity log</button>}
+        {user.permissions.includes('manage_users') && <button className="btn sm ghost" onClick={() => setAdmin(true)}>⚙ Admin & settings</button>}
         <span className="small">{user.full_name || user.username} <span className="badge">{user.role}</span></span>
         <button className="btn sm ghost" onClick={onLogout}>Sign out</button>
       </div>

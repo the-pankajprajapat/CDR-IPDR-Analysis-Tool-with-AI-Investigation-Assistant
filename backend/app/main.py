@@ -13,8 +13,11 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from . import analysis as A
-from . import audit, auth, db, importer, mapping, normalize, reports
+from . import audit, auth, db, importer, mapping, normalize, reports, settings
 from .assistant import engine, llm
+
+settings.load_dotenv()  # optional .env in the project root (MAPTILER_KEY, CDR_LLM_* ...)
+
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -39,7 +42,7 @@ SKIP_AUDIT = re.compile(r"^/api/(auth/me|audit|health)")
 
 # Same-origin scripts/API only; map tiles from OpenStreetMap; inline styles are needed by Leaflet/Chart.js.
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-       "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://server.arcgisonline.com; connect-src 'self'; "
+       "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://server.arcgisonline.com https://api.maptiler.com; connect-src 'self'; "
        "font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'")
 
 
@@ -219,6 +222,51 @@ def update_case(cid: int, body: CaseUpdate, request: Request, user=Depends(auth.
     return {"ok": True}
 
 
+# ---------------------------------------------------------------------------
+# Settings (map provider) & app configuration
+# ---------------------------------------------------------------------------
+@app.get("/api/config")
+def app_config(user=Depends(auth.current_user)):
+    """Configuration the browser needs. The MapTiler key is a browser key (it is sent with every map tile
+    request anyway) - restrict it to your own address in the MapTiler dashboard."""
+    m = settings.map_config()
+    return {"map": {k: m[k] for k in ("provider", "maptiler_key", "style", "styles")},
+            "assistant": {"llm_enabled": llm.enabled(), "llm_model": llm.model_name() if llm.enabled() else None}}
+
+
+@app.get("/api/settings")
+def get_settings(user=Depends(auth.require("manage_users"))):
+    m = settings.map_config()
+    return {"maptiler_key_masked": settings.mask(m["maptiler_key"]), "maptiler_key_source": m["source"],
+            "style": m["style"], "styles": m["styles"], "env_locked": m["source"] == "environment / .env",
+            "llm_enabled": llm.enabled(), "llm_model": llm.model_name() if llm.enabled() else None}
+
+
+class MapSettingsIn(BaseModel):
+    maptiler_key: str | None = None   # None = keep, "" = remove
+    style: str | None = None
+
+
+@app.put("/api/settings/map")
+def put_map_settings(body: MapSettingsIn, request: Request, user=Depends(auth.require("manage_users"))):
+    ch = {}
+    if body.maptiler_key is not None:
+        k = body.maptiler_key.strip()
+        if k and not settings.KEY_RE.match(k):
+            raise HTTPException(400, "That does not look like a MapTiler API key (letters and digits only).")
+        settings.put("maptiler_key", k, user["username"])
+        ch["maptiler_key"] = settings.mask(k) if k else "removed"
+    if body.style is not None:
+        if body.style not in settings.MAP_STYLES:
+            raise HTTPException(400, "Unknown map style")
+        settings.put("maptiler_style", body.style, user["username"])
+        ch["style"] = body.style
+    if ch:
+        audit.log(request, user, "settings_update", None, ch)
+        mark_audited(request)
+    return get_settings(user)
+
+
 @app.get("/api/dashboard")
 def dashboard(user=Depends(auth.current_user)):
     if user["role"] == "admin":
@@ -242,7 +290,7 @@ def dashboard(user=Depends(auth.current_user)):
               "assistant_query": "asked the assistant", "finding_create": "raised a finding", "finding_review": "reviewed a finding",
               "report_pdf": "downloaded the PDF report", "report_xlsx": "downloaded the Excel report",
               "demo_case_load": "loaded the demo case", "file_delete": "deleted a file", "finding_verified": "verified a finding",
-              "finding_rejected": "rejected a finding", "suspect_add": "added a suspect"}
+              "finding_rejected": "rejected a finding", "suspect_add": "added a suspect", "settings_update": "changed the settings"}
     act = db.query(f"SELECT ts, username, action, case_id, details FROM audit_log WHERE case_id IN ({ph}) AND action IN "
                    f"({','.join('?' * len(labels))}) ORDER BY id DESC LIMIT 12", (*ids, *labels))
     for a in act:

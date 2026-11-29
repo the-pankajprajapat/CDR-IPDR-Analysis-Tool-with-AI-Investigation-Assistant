@@ -17,7 +17,7 @@ import re
 import urllib.request
 
 INTENTS = ["top", "common", "between", "window", "number", "first_last", "summary", "night", "location", "colocation",
-           "devices", "gaps", "unusual", "ip", "apps", "explain_network", "explain_activity", "help", "unknown"]
+           "devices", "towerdump", "gaps", "unusual", "ip", "apps", "explain_network", "explain_activity", "help", "unknown"]
 
 PROMPT = """You route questions from police investigators about telecom call records (CDR/IPDR) to analysis functions.
 Return ONLY a JSON object: {{"intent": one of {intents}, "parties": [10-digit phone numbers mentioned or implied by suspect label], "start": "YYYY-MM-DD HH:MM:SS" or null, "end": same or null}}.
@@ -29,11 +29,15 @@ def enabled() -> bool:
     return bool(os.environ.get("CDR_LLM_URL"))
 
 
+def model_name() -> str:
+    return os.environ.get("CDR_LLM_MODEL", "gpt-4o-mini")
+
+
 def route(question: str, suspects: list[dict]) -> dict | None:
     if not enabled():
         return None
     body = {
-        "model": os.environ.get("CDR_LLM_MODEL", "gpt-4o-mini"),
+        "model": model_name(),
         "temperature": 0,
         "messages": [{"role": "user", "content": PROMPT.format(intents=INTENTS, suspects=json.dumps(suspects), q=question)}],
     }

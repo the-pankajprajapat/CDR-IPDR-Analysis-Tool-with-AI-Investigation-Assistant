@@ -331,3 +331,26 @@ def test_airtel_tower_dump_with_latlong(client, io_h, tmp_path):
     recs = client.get(f"/api/cases/{cid}/records", params={"kind": "tdump"}, headers=io_h).json()
     rows = recs.get("rows", recs.get("records", []))
     assert any(x.get("direction") == "OUT" and x.get("duration") == 240 for x in rows)
+
+
+def test_map_settings(client, io_h, monkeypatch):
+    monkeypatch.delenv("MAPTILER_KEY", raising=False)
+    monkeypatch.delenv("MAPTILER_STYLE", raising=False)
+    adm = login(client, "admin", "Admin@123")
+    # investigators can read the browser config but not change settings
+    assert client.get("/api/config", headers=io_h).json()["map"]["provider"] == "free"
+    assert client.put("/api/settings/map", json={"maptiler_key": "abcdEFGH1234"}, headers=io_h).status_code == 403
+    assert client.put("/api/settings/map", json={"maptiler_key": "bad key!<>"}, headers=adm).status_code == 400
+    r = client.put("/api/settings/map", json={"maptiler_key": "abcdEFGH1234", "style": "streets-v2"}, headers=adm).json()
+    assert r["maptiler_key_masked"] == "abcd…34" and r["style"] == "streets-v2" and r["maptiler_key_source"] == "admin settings"
+    m = client.get("/api/config", headers=io_h).json()["map"]
+    assert m == {**m, "provider": "maptiler", "maptiler_key": "abcdEFGH1234", "style": "streets-v2"}
+    # environment variable overrides the database value
+    monkeypatch.setenv("MAPTILER_KEY", "envKEY987654")
+    assert client.get("/api/settings", headers=adm).json()["env_locked"] is True
+    assert client.get("/api/config", headers=io_h).json()["map"]["maptiler_key"] == "envKEY987654"
+    monkeypatch.delenv("MAPTILER_KEY")
+    client.put("/api/settings/map", json={"maptiler_key": "", "style": "base-v4"}, headers=adm)
+    assert client.get("/api/config", headers=io_h).json()["map"]["provider"] == "free"
+    csp = client.get("/api/config", headers=io_h).headers["content-security-policy"]
+    assert "https://api.maptiler.com" in csp

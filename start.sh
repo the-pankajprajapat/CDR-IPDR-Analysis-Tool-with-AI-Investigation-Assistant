@@ -42,6 +42,20 @@ if [ "$1" = "rebuild" ] || [ ! -f "$ROOT/frontend/dist/index.html" ]; then
   cd "$ROOT/frontend" && npm install && npm run build
 fi
 
+# First run: offer to store a MapTiler map key in .env (ignored by git). Press Enter to skip.
+if [ ! -f "$ROOT/.env" ] && [ -t 0 ]; then
+  echo
+  echo "Optional: paste your MapTiler API key for nicer maps (or just press Enter to skip;"
+  echo "you can also add it later under Admin -> Settings):"
+  read -r MT_KEY || MT_KEY=""
+  MT_KEY="$(printf '%s' "$MT_KEY" | tr -cd 'A-Za-z0-9_-')"
+  cp "$ROOT/.env.example" "$ROOT/.env"
+  if [ -n "$MT_KEY" ]; then
+    sed -i "s|^MAPTILER_KEY=.*|MAPTILER_KEY=$MT_KEY|" "$ROOT/.env"
+    echo "Saved to .env"
+  fi
+fi
+
 cd "$ROOT/backend"
 echo
 echo "=========================================================="
