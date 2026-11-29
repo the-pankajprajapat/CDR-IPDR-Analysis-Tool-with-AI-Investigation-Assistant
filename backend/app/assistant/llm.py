@@ -1,20 +1,23 @@
-"""Optional LLM-based question router (OpenAI-compatible chat completions API).
+"""Optional AI-model question router (any OpenAI-compatible chat-completions API: Google Gemini, OpenAI, Ollama, ...).
 
-Disabled unless CDR_LLM_URL is set. Only the investigator's question and the
-suspect labels are sent - never telecom records. The LLM only returns an intent
-and parameters; all answers are still computed from the data by the engine.
+Off unless configured - in Admin -> Settings -> AI model, or with environment variables / .env:
+  CDR_LLM_URL    e.g. https://generativelanguage.googleapis.com/v1beta/openai/chat/completions  (Gemini)
+                      https://api.openai.com/v1/chat/completions  (OpenAI)   http://127.0.0.1:11434/v1/chat/completions (Ollama)
+  CDR_LLM_KEY    API key (optional for local servers)
+  CDR_LLM_MODEL  model name, e.g. gemini-3.8-flash
+  or simply GEMINI_API_KEY (+ optional GEMINI_MODEL) to use Google Gemini.
 
-Environment:
-  CDR_LLM_URL    e.g. https://api.openai.com/v1/chat/completions (or a local Ollama / vLLM endpoint)
-  CDR_LLM_KEY    API key (optional for local endpoints)
-  CDR_LLM_MODEL  model name
+Only the investigator's question and the suspect labels/numbers are sent - never telecom records. The model only returns
+an intent and parameters; every answer is still computed from the data by the engine, with citations.
 """
 from __future__ import annotations
 
 import json
-import os
 import re
+import urllib.error
 import urllib.request
+
+from .. import settings
 
 INTENTS = ["top", "common", "between", "window", "number", "first_last", "summary", "night", "location", "colocation",
            "devices", "towerdump", "gaps", "unusual", "ip", "apps", "explain_network", "explain_activity", "help", "unknown"]
@@ -24,34 +27,92 @@ Return ONLY a JSON object: {{"intent": one of {intents}, "parties": [10-digit ph
 Suspects: {suspects}
 Question: {q}"""
 
+TIMEOUT = 20
+
+
+def config() -> dict:
+    return settings.llm_config()
+
 
 def enabled() -> bool:
-    return bool(os.environ.get("CDR_LLM_URL"))
+    c = config()
+    return c["provider"] != "off" and bool(c["url"]) and bool(c["model"])
 
 
 def model_name() -> str:
-    return os.environ.get("CDR_LLM_MODEL", "gpt-4o-mini")
+    return config()["model"]
+
+
+def _post(cfg: dict, messages: list[dict], extra: dict | None = None) -> str:
+    body = {"model": cfg["model"], "temperature": 0, "messages": messages, **(extra or {})}
+    headers = {"Content-Type": "application/json"}
+    if cfg.get("key"):
+        headers["Authorization"] = f"Bearer {cfg['key']}"
+    req = urllib.request.Request(cfg["url"], data=json.dumps(body).encode(), headers=headers)
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        data = json.loads(r.read())
+    return data["choices"][0]["message"]["content"] or ""
+
+
+def chat(cfg: dict, messages: list[dict]) -> str:
+    """One chat-completions call. For Gemini 'thinking' models ask for low reasoning effort (faster); if the model does not
+    accept that option, retry without it. Raises RuntimeError with a readable message."""
+    try:
+        if cfg["provider"] == "gemini":
+            try:
+                return _post(cfg, messages, {"reasoning_effort": "low"})
+            except urllib.error.HTTPError as e:
+                if e.code != 400:
+                    raise
+        return _post(cfg, messages)
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            j = json.loads(e.read() or b"{}")
+            j = j[0] if isinstance(j, list) and j else j
+            detail = (j.get("error") or {}).get("message", "") if isinstance(j, dict) else ""
+        except Exception:
+            pass
+        hint = {400: "bad request – check the model name", 401: "the API key was rejected", 403: "the API key is not allowed to use this model",
+                404: "model or address not found – check the model name / URL", 429: "quota or rate limit reached"}.get(e.code, "")
+        raise RuntimeError(f"HTTP {e.code}{' – ' + hint if hint else ''}{': ' + detail[:300] if detail else ''}") from None
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"cannot reach {cfg['url']} ({e.reason})") from None
+    except TimeoutError:
+        raise RuntimeError(f"no answer within {TIMEOUT} s") from None
+    except (KeyError, IndexError, ValueError):
+        raise RuntimeError("the server answered, but not in the OpenAI chat-completions format") from None
+
+
+def route_with(cfg: dict, question: str, suspects: list[dict]) -> dict | None:
+    content = chat(cfg, [{"role": "user", "content": PROMPT.format(intents=INTENTS, suspects=json.dumps(suspects), q=question)}])
+    m = re.search(r"\{.*\}", content, re.S)
+    out = json.loads(m.group(0)) if m else None
+    return out if out and out.get("intent") in INTENTS else None
 
 
 def route(question: str, suspects: list[dict]) -> dict | None:
     if not enabled():
         return None
-    body = {
-        "model": model_name(),
-        "temperature": 0,
-        "messages": [{"role": "user", "content": PROMPT.format(intents=INTENTS, suspects=json.dumps(suspects), q=question)}],
-    }
-    req = urllib.request.Request(os.environ["CDR_LLM_URL"], data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json",
-                                          **({"Authorization": f"Bearer {os.environ['CDR_LLM_KEY']}"} if os.environ.get("CDR_LLM_KEY") else {})})
     try:
-        with urllib.request.urlopen(req, timeout=12) as r:
-            data = json.loads(r.read())
-        content = data["choices"][0]["message"]["content"]
-        m = re.search(r"\{.*\}", content, re.S)
-        out = json.loads(m.group(0)) if m else None
-        if out and out.get("intent") in INTENTS:
-            return out
+        return route_with(config(), question, suspects)
     except Exception:
         return None
-    return None
+
+
+def list_models(cfg: dict) -> list[str]:
+    """Model names the key can use (GET <base>/models of the OpenAI-compatible API)."""
+    base = cfg["url"].rsplit("/chat/completions", 1)[0]
+    headers = {"Authorization": f"Bearer {cfg['key']}"} if cfg.get("key") else {}
+    try:
+        with urllib.request.urlopen(urllib.request.Request(base + "/models", headers=headers), timeout=TIMEOUT) as r:
+            data = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"HTTP {e.code}" + (" – the API key was rejected" if e.code in (401, 403) else "")) from None
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"cannot reach {base} ({e.reason})") from None
+    ids = [str(m.get("id", "")).removeprefix("models/") for m in data.get("data", []) if isinstance(m, dict)]
+    if cfg["provider"] == "gemini":   # only text chat models
+        ids = [i for i in ids if i.startswith("gemini") and not re.search(r"embedding|image|tts|audio|live|veo|imagen", i)]
+    ids = set(i for i in ids if i)
+    return sorted((i for i in ids if "flash" in i), reverse=True) + sorted((i for i in ids if "flash" not in i), reverse=True)

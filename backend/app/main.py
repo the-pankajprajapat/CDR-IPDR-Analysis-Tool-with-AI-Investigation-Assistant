@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import shutil
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
@@ -264,6 +265,87 @@ def put_map_settings(body: MapSettingsIn, request: Request, user=Depends(auth.re
         audit.log(request, user, "settings_update", None, ch)
         mark_audited(request)
     return get_settings(user)
+
+
+def _llm_view() -> dict:
+    c = llm.config()
+    return {"provider": c["provider"], "url": c["url"], "model": c["model"], "key_masked": settings.mask(c["key"]),
+            "source": c["source"], "env_locked": c["source"] == "environment / .env", "enabled": llm.enabled(),
+            "providers": settings.LLM_PROVIDERS}
+
+
+@app.get("/api/settings/llm")
+def get_llm_settings(user=Depends(auth.require("manage_users"))):
+    return _llm_view()
+
+
+class LlmSettingsIn(BaseModel):
+    provider: str
+    model: str | None = None
+    url: str | None = None
+    key: str | None = None      # None = keep the saved key, "" = remove
+
+
+def _llm_cfg_from(body: LlmSettingsIn) -> dict:
+    if body.provider not in settings.LLM_PROVIDERS:
+        raise HTTPException(400, "Unknown AI provider")
+    preset = settings.LLM_PROVIDERS[body.provider]
+    url = (body.url or "").strip() if body.provider == "custom" else preset["url"]
+    if body.provider == "custom" and not re.match(r"^https?://", url):
+        raise HTTPException(400, "Enter the full chat-completions address, e.g. https://example.com/v1/chat/completions")
+    model = (body.model or "").strip() or preset["model"]
+    if body.provider != "off" and not re.fullmatch(r"[A-Za-z0-9_.:/@+-]{1,120}", model or ""):
+        raise HTTPException(400, "Enter a model name, e.g. gemini-3.8-flash")
+    key = body.key.strip() if body.key is not None else None
+    if key and not settings.LLM_KEY_RE.match(key):
+        raise HTTPException(400, "That does not look like an API key")
+    if key is None:  # keep the saved key (only if it belongs to the same provider)
+        key = settings.get("llm_key") if settings.get("llm_provider") == body.provider else None
+    return {"provider": body.provider, "url": url, "model": model, "key": key or None}
+
+
+@app.put("/api/settings/llm")
+def put_llm_settings(body: LlmSettingsIn, request: Request, user=Depends(auth.require("manage_users"))):
+    if llm.config()["source"] == "environment / .env":
+        raise HTTPException(409, "The AI model is set in the .env file / environment (CDR_LLM_* or GEMINI_API_KEY). Change it there.")
+    c = _llm_cfg_from(body)
+    if c["provider"] not in ("off", "ollama", "custom") and not c["key"]:
+        raise HTTPException(400, "Paste the API key for this provider")
+    for k in ("provider", "url", "model", "key"):
+        settings.put(f"llm_{k}", c[k] if c["provider"] != "off" or k == "provider" else "", user["username"])
+    audit.log(request, user, "settings_update", None, {"ai_provider": c["provider"], "ai_model": c["model"],
+                                                       "ai_key": settings.mask(c["key"]) if c["key"] else None})
+    mark_audited(request)
+    return _llm_view()
+
+
+@app.post("/api/settings/llm/test")
+def test_llm_settings(body: LlmSettingsIn, user=Depends(auth.require("manage_users"))):
+    """Send one sample question (no case data) to the chosen model and show what it understood."""
+    c = _llm_cfg_from(body) if not llm.config()["source"] == "environment / .env" else llm.config()
+    if c["provider"] == "off":
+        return {"ok": True, "message": "AI model is off – the built-in offline parser answers all questions."}
+    q = "S1 ne raat ko sabse zyada kisse baat ki 14 march ko?"
+    t0 = time.time()
+    try:
+        out = llm.route_with(c, q, [{"label": "S1", "name": "Test", "number": "9000000001"}])
+    except RuntimeError as e:
+        return {"ok": False, "message": str(e)}
+    secs = round(time.time() - t0, 1)
+    if not out:
+        return {"ok": False, "message": f"The model answered in {secs} s but not with the expected JSON – try another model."}
+    return {"ok": True, "message": f"✓ {c['model']} answered in {secs} s.", "question": q, "understood": out}
+
+
+@app.post("/api/settings/llm/models")
+def llm_models(body: LlmSettingsIn, user=Depends(auth.require("manage_users"))):
+    c = _llm_cfg_from(body) if not llm.config()["source"] == "environment / .env" else llm.config()
+    if c["provider"] == "off":
+        return {"models": []}
+    try:
+        return {"models": llm.list_models(c)}
+    except RuntimeError as e:
+        raise HTTPException(400, f"Could not load the model list: {e}")
 
 
 @app.get("/api/dashboard")

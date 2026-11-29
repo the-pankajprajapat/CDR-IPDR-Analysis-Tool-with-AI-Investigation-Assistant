@@ -57,13 +57,7 @@ function MapSettings() {
         </label>
         <div className="small muted">Every map also has a style button (top-right) to switch between MapTiler styles, the free maps and “No background (offline)”.</div>
       </div>
-      <div className="card col" style={{ gap: 6 }}>
-        <b>AI assistant</b>
-        <div className="small">{d.llm_enabled
-          ? <>Optional language model enabled: <span className="mono">{d.llm_model}</span> – used only to understand questions the built-in parser could not; answers are still computed from the records.</>
-          : <>Built-in offline engine (no external AI model). To add an optional language model for understanding unusual questions, set <span className="mono">CDR_LLM_URL</span>, <span className="mono">CDR_LLM_MODEL</span> (and <span className="mono">CDR_LLM_KEY</span>) in the <span className="mono">.env</span> file.</>}
-        </div>
-      </div>
+      <AiSettings />
     </div>
   )
 }
@@ -93,6 +87,82 @@ export function AuditLog({ caseId }) {
   )
 }
 
+function AiSettings() {
+  const toast = useToast()
+  const st = useAsync(() => api.get('/api/settings/llm'), [])
+  const [f, setF] = useState(null)
+  const [busy, setBusy] = useState('')
+  const [res, setRes] = useState(null)
+  const [models, setModels] = useState([])
+  const d = st.data
+  const form = f || (d ? { provider: d.provider, model: d.model, url: d.provider === 'custom' ? d.url : '', key: '' } : null)
+  if (st.loading && !d) return <Loading />
+  if (st.error) return <ErrorBox error={st.error} />
+  const P = d.providers
+  const pr = P[form.provider] || P.off
+  const body = () => ({ provider: form.provider, model: form.model, url: form.url, key: form.key ? form.key : null })
+  const set = (patch) => { setF({ ...form, ...patch }); setRes(null) }
+  const run = async (what) => {
+    setBusy(what); setRes(null)
+    try {
+      if (what === 'test') setRes(await api.post('/api/settings/llm/test', body()))
+      else if (what === 'models') { const r = await api.post('/api/settings/llm/models', body()); setModels(r.models); toast(`${r.models.length} model(s) available for this key`) }
+      else { await api.put('/api/settings/llm', body()); setF(null); st.reload(); toast(form.provider === 'off' ? 'AI model switched off' : `Saved – the assistant now uses ${form.model || pr.model}`) }
+    } catch (e) { toast(e.message, 'err') } finally { setBusy('') }
+  }
+  const sameSaved = d.provider === form.provider && d.key_masked
+  return (
+    <div className="card col" style={{ gap: 10 }}>
+      <b>AI model for the assistant</b>
+      <div className="small muted">
+        The assistant always works offline with its built-in English / Hindi / Hinglish parser. You can add an AI model (for example <b>Google Gemini Flash</b>) to understand questions the parser does not recognise.
+        Only the question text and the suspect labels / numbers are sent to the model, <b>never the call or IPDR records</b>; every answer, number and citation is still computed from the records on this computer.
+      </div>
+      <div className="kv">
+        <div>Now in use</div><div>{d.enabled ? <><b>{P[d.provider]?.label || d.provider}</b> · <span className="mono">{d.model}</span> {d.key_masked && <span className="mono muted">key {d.key_masked}</span>} <span className="badge">{d.source}</span></> : <span className="muted">Off – built-in offline parser only</span>}</div>
+      </div>
+      {d.env_locked ? (
+        <div className="alert info small">The AI model is set in the <span className="mono">.env</span> file / environment (<span className="mono">CDR_LLM_URL</span>, <span className="mono">CDR_LLM_MODEL</span>, <span className="mono">CDR_LLM_KEY</span> or <span className="mono">GEMINI_API_KEY</span>), which overrides this page. Edit that file and restart the app to change it.
+          <div style={{ marginTop: 6 }}><button className="btn sm" disabled={!!busy} onClick={() => run('test')}>{busy === 'test' ? <span className="spin" /> : 'Test the model'}</button></div></div>
+      ) : (
+        <>
+          <div className="row wrap" style={{ gap: 8, alignItems: 'flex-end' }}>
+            <label className="field">Provider
+              <select className="input" value={form.provider} onChange={(e) => { setModels([]); set({ provider: e.target.value, model: P[e.target.value].model, key: '' }) }}>
+                {Object.entries(P).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+              </select>
+            </label>
+            {form.provider !== 'off' && (
+              <label className="field">Model name
+                <input className="input mono" list="llm-models" style={{ minWidth: 220 }} value={form.model} placeholder={pr.model} onChange={(e) => set({ model: e.target.value.trim() })} />
+                <datalist id="llm-models">{models.map((m) => <option key={m} value={m} />)}</datalist>
+              </label>
+            )}
+            {form.provider === 'custom' && (
+              <label className="field" style={{ flex: 1 }}>Chat-completions address
+                <input className="input mono" style={{ minWidth: 320 }} placeholder="https://…/v1/chat/completions" value={form.url} onChange={(e) => set({ url: e.target.value.trim() })} />
+              </label>
+            )}
+          </div>
+          {form.provider !== 'off' && form.provider !== 'ollama' && (
+            <label className="field">API key {sameSaved && <span className="small muted">(leave empty to keep the saved key {d.key_masked})</span>}
+              <input className="input mono" type="password" autoComplete="off" style={{ maxWidth: 480 }} placeholder={form.provider === 'gemini' ? 'Paste your Gemini API key (starts with AIza…)' : 'Paste API key'} value={form.key} onChange={(e) => set({ key: e.target.value.trim() })} />
+            </label>
+          )}
+          {form.provider === 'gemini' && <div className="small muted">Get a free key at <span className="mono">aistudio.google.com</span> → <i>Get API key</i>. Model names change over time – press <b>Load models</b> to see the Flash models your key can use (e.g. <span className="mono">gemini-3.8-flash</span>, <span className="mono">gemini-2.5-flash</span>).</div>}
+          {form.provider === 'ollama' && <div className="small muted">Install Ollama, then run <span className="mono">ollama pull {form.model || 'llama3.1'}</span>. Nothing leaves this computer.</div>}
+          <div className="row wrap" style={{ gap: 8 }}>
+            {form.provider !== 'off' && <button className="btn" disabled={!!busy} onClick={() => run('models')}>{busy === 'models' ? <span className="spin" /> : 'Load models'}</button>}
+            {form.provider !== 'off' && <button className="btn" disabled={!!busy} onClick={() => run('test')}>{busy === 'test' ? <span className="spin" /> : 'Test'}</button>}
+            <button className="btn primary" disabled={!!busy || (pr.needs_key && !form.key && !sameSaved)} onClick={() => run('save')}>{busy === 'save' ? <span className="spin" /> : form.provider === 'off' ? 'Switch AI model off' : 'Save'}</button>
+          </div>
+        </>
+      )}
+      {res && <div className={'alert small ' + (res.ok ? 'ok' : 'err')}>{res.message}{res.understood && <div className="mono" style={{ marginTop: 4 }}>Test question: “{res.question}” → understood as {JSON.stringify(res.understood)}</div>}</div>}
+    </div>
+  )
+}
+
 export default function AdminPanel() {
   const [tab, setTab] = useState('users')
   const users = useAsync(() => api.get('/api/users'), [])
@@ -104,7 +174,7 @@ export default function AdminPanel() {
   const patch = async (id, body) => { try { await api.patch(`/api/users/${id}`, body); users.reload() } catch (e) { toast(e.message, 'err') } }
   return (
     <div>
-      <div className="tabs"><button className={tab === 'users' ? 'active' : ''} onClick={() => setTab('users')}>Users & roles</button><button className={tab === 'audit' ? 'active' : ''} onClick={() => setTab('audit')}>Audit log (all cases)</button><button className={tab === 'settings' ? 'active' : ''} onClick={() => setTab('settings')}>Settings (maps)</button></div>
+      <div className="tabs"><button className={tab === 'users' ? 'active' : ''} onClick={() => setTab('users')}>Users & roles</button><button className={tab === 'audit' ? 'active' : ''} onClick={() => setTab('audit')}>Audit log (all cases)</button><button className={tab === 'settings' ? 'active' : ''} onClick={() => setTab('settings')}>Settings (maps & AI)</button></div>
       {tab === 'users' ? (
         <div className="col">
           <div className="alert info small"><b>admin</b>: everything incl. users & audit · <b>investigator</b>: import data, analyse, verify findings, reports · <b>analyst</b>: read-only analysis, assistant, raise (not verify) findings.</div>
