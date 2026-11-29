@@ -94,9 +94,13 @@ class Answer:
         self.text = msg
 
     def to_dict(self) -> dict:
+        cfg = llm.config()
         return {"answer": self.text, "bullets": self.bullets, "evidence": self.evidence, "table": self.table,
                 "filters": self.filters, "suggestions": self.suggestions[:5], "supported": self.supported,
                 "lang": self.lang, "intent": self.p.intent, "interpreted": self.p.describe(),
+                "assistant_mode": {"provider": cfg["provider"], "ai_enabled": llm.enabled(),
+                                   "ai_routed": "routed_by_llm" in self.p.notes,
+                                   "rule_fallback": "llm_route_failed" in self.p.notes},
                 "disclaimer": DISCLAIMER[self.lang], "evidence_truncated": self.extra_evidence_total}
 
 
@@ -111,7 +115,7 @@ def answer(case_id: int, question: str, selected: list[str] | None = None) -> di
     suspects = list(ctx.suspects.values())
     p = parse(question, suspects, tnums, default_year)
 
-    if p.intent == "unknown":
+    if p.intent == "unknown" and llm.enabled():
         routed = llm.route(question, [{"label": s["label"], "name": s["name"], "number": s["number"]} for s in suspects])
         if routed:
             p.intent = routed.get("intent", "unknown")
@@ -121,6 +125,8 @@ def answer(case_id: int, question: str, selected: list[str] | None = None) -> di
             p.start = routed.get("start") or p.start
             p.end = routed.get("end") or p.end
             p.notes.append("routed_by_llm")
+        else:
+            p.notes.append("llm_route_failed")
 
     _apply_incident_window(p, case_id)
     a = Answer(p, ctx)
@@ -766,6 +772,53 @@ def h_gaps(a: Answer, case_id, tnums):
                                   "नोट: अंतराल का अर्थ केवल CDR रिकॉर्ड न होना है; यह फोन बंद होने का प्रमाण नहीं है।"), "refs": []})
 
 
+def h_risk_rank(a: Answer, case_id, tnums):
+    """Rank CDR targets by transparent anomaly indicators, never by guilt."""
+    ts = _targets_for(a, tnums)
+    if ts == []:
+        _check_party(a, case_id, a.p.parties[0], tnums)
+        return
+    if not ts:
+        a.unsupported(tr("no_cdr", a.lang))
+        return
+
+    ranked = []
+    for target in ts:
+        patterns = A.unusual_patterns(case_id, target)
+        high = sum(1 for item in patterns if item.get("severity") == "high")
+        medium = sum(1 for item in patterns if item.get("severity") == "medium")
+        low = sum(1 for item in patterns if item.get("severity") == "low")
+        score = high * 5 + medium * 3 + low
+        ranked.append({"target": target, "patterns": patterns, "high": high,
+                       "medium": medium, "low": low, "score": score})
+
+    least_first = bool(re.search(r"\b(least|lowest|less)\b", a.p.text))
+    ranked.sort(key=lambda item: (item["score"], item["high"], item["medium"], item["low"]),
+                reverse=not least_first)
+    order = "least" if least_first else "most"
+    a.text = a.L(
+        f"CDR anomaly ranking ({order} suspicious-pattern indicators first). This is a triage aid, not a finding of guilt. "
+        "Score: 5 points per high-severity rule, 3 per medium, and 1 per low-severity rule.",
+        f"CDR असामान्य-पैटर्न रैंकिंग ({'सबसे कम' if least_first else 'सबसे अधिक'} संकेत पहले)। यह केवल जाँच प्राथमिकता तय करने का साधन है, दोष का प्रमाण नहीं। "
+        "स्कोर: प्रत्येक उच्च-गंभीरता नियम के 5, मध्यम के 3 और निम्न के 1 अंक।")
+    for rank, item in enumerate(ranked, 1):
+        details = (f"{item['high']} high, {item['medium']} medium, {item['low']} low pattern(s); "
+                   f"{item['score']} points from {len(item['patterns'])} rule-based indicator(s)")
+        if not item["patterns"]:
+            details += "; no configured CDR anomaly rule triggered"
+        evs = []
+        for pattern in item["patterns"]:
+            evs.extend(pattern.get("evidence") or [])
+        if not evs:
+            evs = [a.ctx.ev(row) for row in A.fetch_cdr(case_id, target=item["target"])[:2]]
+        a.bullet(f"#{rank} {_who(a, item['target'])} — {details}", evs, limit=6)
+
+    a.bullets.append({"text": a.L(
+        "Limitations: this score aggregates only the configured CDR rules. It does not include IPDR/IP attribution, subscriber context, or proof of involvement. Review source records and corroborate independently.",
+        "सीमाएँ: यह स्कोर केवल कॉन्फ़िगर किए गए CDR नियमों को जोड़ता है। इसमें IPDR/IP attribution, subscriber context या संलिप्तता का प्रमाण शामिल नहीं है। मूल रिकॉर्ड की समीक्षा और स्वतंत्र पुष्टि करें।"),
+        "refs": []})
+
+
 def h_unusual(a: Answer, case_id, tnums):
     ts = _targets_for(a, tnums)
     if ts == []:
@@ -1069,7 +1122,8 @@ def h_explain_activity(a: Answer, case_id, tnums):
 HANDLERS = {
     "help": h_help, "guilt": h_guilt, "top": h_top, "common": h_common, "between": h_between, "window": h_window,
     "number": h_number, "first_last": h_first_last, "summary": h_summary, "night": h_night, "location": h_location,
-    "colocation": h_colocation, "devices": h_devices, "towerdump": h_towerdump, "gaps": h_gaps, "unusual": h_unusual, "ip": h_ip, "apps": h_apps,
+    "colocation": h_colocation, "devices": h_devices, "towerdump": h_towerdump, "gaps": h_gaps,
+    "risk_rank": h_risk_rank, "unusual": h_unusual, "ip": h_ip, "apps": h_apps,
     "explain_network": h_explain_network, "explain_activity": h_explain_activity, "unknown": h_unknown,
 }
 
