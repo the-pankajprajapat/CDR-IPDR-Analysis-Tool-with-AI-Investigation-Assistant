@@ -25,7 +25,7 @@ export default function Overview({ ctx }) {
         </Card>
         <div className="grid g3">
           <div className="card tip"><b>CDR</b><span className="small muted">Call / SMS records of a number or IMEI. Unlocks contacts, network graph, common numbers and IMEI/SIM changes.</span></div>
-          <div className="card tip"><b>Cell-site list</b><span className="small muted">Cell ID with latitude/longitude. Puts the CDR towers on the map and enables co-location.</span></div>
+          <div className="card tip"><b>Cell-site list</b><span className="small muted">Optional. Cell ID with latitude/longitude gives exact tower positions. Without it, towers are placed approximately from the PIN code in the CDR address.</span></div>
           <div className="card tip"><b>Tower dump / IPDR</b><span className="small muted">Numbers seen on a site, or internet sessions for public IP + port lookups.</span></div>
         </div>
       </div>
@@ -33,7 +33,7 @@ export default function Overview({ ctx }) {
   }
   const steps = [
     { done: d.counts.cdr > 0, text: 'Add CDR files', act: () => ctx.nav('import') },
-    { done: d.counts.towers > 0, text: 'Add a cell-site list to see towers on the map', act: () => ctx.nav('import') },
+    { done: d.counts.towers > 0, text: 'Optional: add a cell-site list for exact tower positions (without it the map uses the PIN code in the tower address)', act: () => ctx.nav('import') },
     { done: (ctx.case.suspects || []).some((x) => x.name), text: 'Name your suspects (S1, S2…) so you can ask “Where was S1?”', act: () => ctx.nav('setup') },
     { done: !!ctx.case.incident_start, text: 'Set the incident date/time for “after the incident” questions', act: () => ctx.nav('setup') },
   ]

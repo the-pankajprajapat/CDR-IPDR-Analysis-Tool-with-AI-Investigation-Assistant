@@ -433,7 +433,7 @@ def location_timeline(case_id: int, target: str, start=None, end=None) -> dict:
     located = [r for r in with_cell if r["lat"] is not None]
     points = [{"id": r["id"], "ts": r["ts"], "cell": r["cell_first"], "lat": r["lat"], "lon": r["lon"],
                "address": r["address"], "other": r["other"], "direction": r["direction"], "service": r["service"],
-               "file": ctx.files.get(r["file_id"]), "row": r["row_no"]} for r in located]
+               "approx": r.get("loc_approx") or 0, "file": ctx.files.get(r["file_id"]), "row": r["row_no"]} for r in located]
     stays = []
     for r in with_cell:
         if stays and stays[-1]["cell"] == r["cell_first"]:
@@ -443,12 +443,14 @@ def location_timeline(case_id: int, target: str, start=None, end=None) -> dict:
             s["ids"].append(r["id"])
         else:
             stays.append({"cell": r["cell_first"], "address": r["address"], "lat": r["lat"], "lon": r["lon"],
+                          "approx": r.get("loc_approx") or 0, "area": r.get("loc_note"),
                           "start": r["ts"], "end": r["ts"], "count": 1, "ids": [r["id"]],
                           "file": ctx.files.get(r["file_id"]), "row": r["row_no"]})
     towers: dict[str, dict] = {}
     for r in with_cell:
         t = towers.setdefault(r["cell_first"], {"cell": r["cell_first"], "address": r["address"], "lat": r["lat"],
-                                                "lon": r["lon"], "count": 0, "night": 0, "days": set(),
+                                                "lon": r["lon"], "approx": r.get("loc_approx") or 0,
+                                                "area": r.get("loc_note"), "count": 0, "night": 0, "days": set(),
                                                 "first": r["ts"], "last": r["ts"], "ids": []})
         t["count"] += 1
         t["night"] += is_night(r["ts"])
@@ -461,7 +463,44 @@ def location_timeline(case_id: int, target: str, start=None, end=None) -> dict:
         t["days"] = len(t["days"])
     return {"target": target, "points": points, "stays": stays, "towers": top,
             "records": len(recs), "with_cell": len(with_cell), "located": len(located),
+            "approx_located": sum(1 for r in located if r.get("loc_approx")),
             "unknown_cells": sorted({r["cell_first"] for r in with_cell if r["lat"] is None})}
+
+
+def location_all(case_id: int, numbers: list[str] | None = None, start=None, end=None) -> dict:
+    """Locations of several target numbers for one combined map."""
+    ctx = Ctx(case_id)
+    all_t = [t["number"] for t in targets(case_id)]
+    sel = [n for n in (numbers or all_t) if n in all_t]
+    out = []
+    for n in sel:
+        loc = location_timeline(case_id, n, start, end)
+        for st in loc["stays"]:
+            st["ids"] = st["ids"][:20]
+        for tw in loc["towers"]:
+            tw.pop("ids", None)
+        loc.pop("points", None)
+        loc["label"] = ctx.short(n)
+        out.append(loc)
+    # places shared by more than one number (same cell or same position)
+    by_place: dict[tuple, dict] = {}
+    for loc in out:
+        for tw in loc["towers"]:
+            if tw["lat"] is None:
+                continue
+            key = (round(tw["lat"], 4), round(tw["lon"], 4))
+            p = by_place.setdefault(key, {"lat": tw["lat"], "lon": tw["lon"], "approx": tw["approx"],
+                                          "address": tw["address"], "area": tw.get("area"), "numbers": {}})
+            p["approx"] = max(p["approx"], tw["approx"])
+            p["numbers"].setdefault(loc["target"], 0)
+            p["numbers"][loc["target"]] += tw["count"]
+    shared = [{**p, "numbers": [{"number": k, "label": ctx.short(k), "count": v} for k, v in p["numbers"].items()]}
+              for p in by_place.values() if len(p["numbers"]) > 1]
+    shared.sort(key=lambda p: -sum(x["count"] for x in p["numbers"]))
+    return {"targets": out, "shared_places": shared,
+            "records": sum(l["records"] for l in out), "with_cell": sum(l["with_cell"] for l in out),
+            "located": sum(l["located"] for l in out), "approx_located": sum(l["approx_located"] for l in out),
+            "unknown_cells": sorted({c for l in out for c in l["unknown_cells"]})}
 
 
 def colocation(case_id: int, selected: list[str] | None = None, window_min: int = 30, radius_km: float = 1.0,
@@ -496,11 +535,13 @@ def colocation(case_id: int, selected: list[str] | None = None, window_min: int 
             last["start"] = min(last["start"], ra["ts"], rb["ts"])
             last["_ids"].update([ra["id"], rb["id"]])
             last["min_km"] = min(last["min_km"], d)
+            last["approx"] = max(last["approx"], ra.get("loc_approx") or 0, rb.get("loc_approx") or 0)
             last["matches"] += 1
         else:
             episodes.append({"a": a, "b": b, "a_label": ctx.short(a), "b_label": ctx.short(b),
                              "start": min(ra["ts"], rb["ts"]), "end": max(ra["ts"], rb["ts"]),
                              "place": ra["address"] or ra["cell_first"], "lat": ra["lat"], "lon": ra["lon"],
+                             "approx": max(ra.get("loc_approx") or 0, rb.get("loc_approx") or 0),
                              "min_km": d, "matches": 1, "_ids": {ra["id"], rb["id"]}})
     for e in episodes:
         e["min_km"] = round(e["min_km"], 2)

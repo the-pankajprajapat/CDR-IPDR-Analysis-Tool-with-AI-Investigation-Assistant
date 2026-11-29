@@ -539,6 +539,9 @@ def h_location(a: Answer, case_id, tnums):
                          f"{_who(a, t)}: इस अवधि के CDR में सेल ID नहीं है - लोकेशन निर्धारित नहीं हो सकती।"))
             continue
         any_loc = True
+        if loc.get("approx_located"):
+            a.bullet(a.L(f"{_who(a, t)}: {loc['approx_located']} of {loc['with_cell']} record(s) have no coordinates in a cell-site list - their position is approximate (estimated from the PIN code / locality in the tower address). Upload a cell-site list for exact positions.",
+                         f"{_who(a, t)}: {loc['with_cell']} में से {loc['approx_located']} रिकॉर्ड की स्थिति अनुमानित है (टावर पते के पिन कोड / इलाके से)। सटीक स्थिति के लिए सेल-साइट सूची अपलोड करें।"))
         if loc["unknown_cells"]:
             a.bullet(a.L(f"{_who(a, t)}: {len(loc['unknown_cells'])} cell ID(s) have no coordinates in the tower list ({', '.join(loc['unknown_cells'][:3])}).",
                          f"{_who(a, t)}: {len(loc['unknown_cells'])} सेल ID के निर्देशांक टावर सूची में नहीं हैं ({', '.join(loc['unknown_cells'][:3])})।"))
@@ -586,9 +589,12 @@ def h_colocation(a: Answer, case_id, tnums):
         return
     a.text = a.L(f"{len(eps)} co-location episode(s): records of two targets within 1 km and 30 minutes of each other ({_window_str(a.p)}). Tower proximity indicates the same area, not a confirmed meeting.",
                  f"{len(eps)} सह-लोकेशन घटनाएँ: दो संदिग्धों के रिकॉर्ड 30 मिनट और 1 किमी के भीतर। टावर निकटता एक ही क्षेत्र दर्शाती है, पुष्ट मुलाकात नहीं।")
+    if any(e.get("approx") for e in eps):
+        a.text += a.L(" Episodes marked (approx.) rely on positions estimated from the PIN code / locality of the tower address - they only mean the same locality.",
+                      " (अनुमानित) चिह्नित घटनाएँ टावर पते के पिन कोड / इलाके से अनुमानित स्थिति पर आधारित हैं - इनका अर्थ केवल एक ही इलाका है।")
     rows = []
     for e in eps[:15]:
-        a.bullet(f"{e['a_label']} & {e['b_label']}: {e['start']} → {e['end'][11:]} — {e['place']} (≤{e['min_km']} km, {e['matches']} matches)",
+        a.bullet(f"{e['a_label']} & {e['b_label']}: {e['start']} → {e['end'][11:]} — {e['place']} ({'approx. same locality' if e.get('approx') else '≤' + str(e['min_km']) + ' km'}, {e['matches']} matches)",
                  e["evidence"], limit=4)
         rows.append([e["a_label"], e["b_label"], e["start"], e["end"], e["place"], e["min_km"], e["matches"]])
     a.table = {"columns": ["Target A", "Target B", "From", "To", "Area", "Min km", "Matches"], "rows": rows}

@@ -593,17 +593,47 @@ def _import_towers(case_id, file_id, data, idx, header_row, rep: Report, _target
 
 
 def resolve_locations(case_id: int):
-    """Fill CDR coordinates from the case tower list and refresh unknown-cell warnings."""
+    """Fill CDR coordinates for the case.
+
+    1. exact: from the case cell-site (tower) list
+    2. approximate: from the PIN code / locality in the tower address (bundled offline table),
+       only for cells that are not in the tower list. Always flagged via ``loc_approx``.
+    """
+    from . import geo_pin
+
     with db.tx() as conn:
         conn.execute(
             """UPDATE cdr SET
                  lat = (SELECT t.lat FROM towers t WHERE t.case_id=cdr.case_id AND t.cell_id=cdr.cell_first LIMIT 1),
                  lon = (SELECT t.lon FROM towers t WHERE t.case_id=cdr.case_id AND t.cell_id=cdr.cell_first LIMIT 1),
-                 address = COALESCE(address, (SELECT t.address FROM towers t WHERE t.case_id=cdr.case_id AND t.cell_id=cdr.cell_first LIMIT 1))
+                 address = COALESCE(address, (SELECT t.address FROM towers t WHERE t.case_id=cdr.case_id AND t.cell_id=cdr.cell_first LIMIT 1)),
+                 loc_approx = 0, loc_note = NULL
                WHERE case_id=? AND cell_first IS NOT NULL
                  AND EXISTS (SELECT 1 FROM towers t WHERE t.case_id=cdr.case_id AND t.cell_id=cdr.cell_first)""",
             (case_id,),
         )
+        # exact positions whose tower reference was deleted -> forget them
+        conn.execute(
+            """UPDATE cdr SET lat=NULL, lon=NULL WHERE case_id=? AND loc_approx=0 AND lat IS NOT NULL
+                 AND cell_first IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM towers t WHERE t.case_id=cdr.case_id AND t.cell_id=cdr.cell_first)""",
+            (case_id,),
+        )
+        # approximate positions from the address text
+        addrs = conn.execute(
+            "SELECT DISTINCT address FROM cdr WHERE case_id=? AND cell_first IS NOT NULL AND address IS NOT NULL "
+            "AND (lat IS NULL OR loc_approx>0)", (case_id,)).fetchall()
+        for (addr,) in addrs:
+            hit = geo_pin.locate(addr)
+            if hit:
+                conn.execute(
+                    "UPDATE cdr SET lat=?, lon=?, loc_approx=?, loc_note=? WHERE case_id=? AND address=? "
+                    "AND cell_first IS NOT NULL AND (lat IS NULL OR loc_approx>0)",
+                    (hit[0], hit[1], hit[2], hit[3], case_id, addr))
+            else:
+                conn.execute(
+                    "UPDATE cdr SET lat=NULL, lon=NULL, loc_approx=0, loc_note=NULL WHERE case_id=? AND address=? "
+                    "AND loc_approx>0", (case_id, addr))
     # refresh "unknown cell" information on CDR file reports
     for f in db.query("SELECT id, report_json FROM files WHERE case_id=? AND kind='cdr'", (case_id,)):
         rep = json.loads(f["report_json"] or "{}")
@@ -613,4 +643,15 @@ def resolve_locations(case_id: int):
             "SELECT cell_first, COUNT(*) n, MIN(row_no) first_row FROM cdr WHERE file_id=? AND cell_first IS NOT NULL "
             "AND lat IS NULL GROUP BY cell_first ORDER BY n DESC", (f["id"],))
         rep["unknown_cells"] = [{"cell_id": u["cell_first"], "records": u["n"], "first_row": u["first_row"]} for u in unk]
+        rep["approx_located"] = db.query_one(
+            "SELECT COUNT(*) n FROM cdr WHERE file_id=? AND loc_approx>0", (f["id"],))["n"]
         db.execute("UPDATE files SET report_json=? WHERE id=?", (json.dumps(rep), f["id"]))
+
+
+def backfill_locations():
+    """Run at start-up: give approximate positions to CDRs imported by older versions."""
+    for r in db.query("SELECT DISTINCT case_id FROM cdr WHERE lat IS NULL AND address IS NOT NULL AND cell_first IS NOT NULL"):
+        try:
+            resolve_locations(r["case_id"])
+        except Exception:  # never block start-up
+            pass

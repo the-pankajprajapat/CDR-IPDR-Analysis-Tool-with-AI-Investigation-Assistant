@@ -83,7 +83,7 @@ Run the backend tests with `cd backend && .venv/bin/python -m pytest -q tests`.
 | **Contacts & patterns** | Top/frequent contacts by count, talk time or calls, in/out ratio, night activity (22–06), first and last communication, activity charts, **unusual patterns** (night-only contacts, possible switch-off gaps, activity spikes, repeated very short calls, new frequent contacts) |
 | **Network graph** | Interactive contact network (cytoscape). Targets, suspects, common contacts and suspect-to-suspect links are highlighted; click a node or edge for its records |
 | **Common numbers** | Cross-suspect correlation: numbers common to 2+ CDRs with per-target counts, and direct links between suspects (de-duplicated across both CDRs) |
-| **Tower locations** | Leaflet map with the tower **sequence/timeline**, most-used towers, co-location of targets (≤1 km, ≤30 min), and "Incident night" quick filter |
+| **Tower locations** | **All numbers on one map**: each number has its own colour and can be hidden or shown. Places used by several numbers get a multi-colour marker, and ⚑ marks "same place, same time" (≤1 km, ≤30 min). A one-number view shows the tower **sequence/timeline**. Most-used towers, "Incident night" quick filter |
 | **IMEI / SIM** | Handset (IMEI) and SIM (IMSI) change events with evidence; handsets used with more than one number |
 | **Tower dump** | All numbers seen on a site: numbers linked to the case (suspects, CDR targets, their contacts, known handsets, calls to suspects or their contacts from the site), numbers present in 2+ dumps, handsets used with several SIMs |
 | **IPDR / IP lookup** | Public IP + **source port** + timestamp correlation (CGNAT) to identify the subscriber session; subscriber summary; IMEI cross-match with CDRs; app/service usage indicators |
@@ -132,7 +132,7 @@ Drop the files on the start page, or on any page of an open case. Each file's re
 
 - **LEA-portal CDR exports** (metadata block, `Target / A Party Number`, `'`-prefixed values, `dd/mm/yyyy`, alphanumeric cell IDs, `A2P`/`P2P` SMS, sender IDs such as `AX-EBILLS-T`, *Disclaimer* footer) match the built-in profile **LEA portal CDR (Indian TSP format)**. Routing columns (LRN, SMS centre, switch/TG) are deliberately not mapped.
 - A CDR requested **by IMEI** often repeats records already present in the CDR of the number. These are reported as *cross-file duplicates* and not imported twice. Only the new numbers are added, so a SIM swap shows up under **IMEI / SIM**.
-- Such exports contain addresses but **no latitude/longitude**. Upload a cell-site reference file with the same cell IDs to get the map.
+- Such exports contain tower addresses but **no latitude/longitude**. The map still works. Each tower is placed **approximately** at the locality or PIN-code centre found in its address, using an offline India PIN-code table bundled in `backend/app/geodata/`. No internet lookup is made. These positions are drawn with dashed circles and labelled *approx.* in the map, the assistant and the reports. Upload a cell-site reference file with the same cell IDs for exact positions; it automatically replaces the approximations.
 - If a format is not recognised, map the columns once and save the mapping as a new operator profile.
 
 ---
@@ -175,3 +175,6 @@ sample_data/  synthetic CDR ×3 (2 CSV layouts + Excel), IPDR, cell-site list, t
 Configuration (environment variables): `CDR_DATA_DIR` (database and uploads, default `backend/data/`), `CDR_DB_PATH`, `CDR_FRONTEND_DIST`, and `CDR_LLM_*`.
 
 **Out of scope by design:** live interception, fetching real operator data, and treating AI output as a final conclusion.
+
+### Data credits
+`backend/app/geodata/in_pincodes.tsv.gz`: India PIN-code / post-office coordinates from the India Post directory, published on data.gov.in under the Government Open Data License – India, as packaged by [indiapins](https://github.com/pawangeek/indiapins) (MIT). Outliers more than 25 km from a PIN's median were removed. Used only to estimate approximate tower areas.
