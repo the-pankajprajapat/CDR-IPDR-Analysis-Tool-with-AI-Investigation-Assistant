@@ -4,7 +4,7 @@ Off unless configured - in Admin -> Settings -> AI model, or with environment va
   CDR_LLM_URL    e.g. https://generativelanguage.googleapis.com/v1beta/openai/chat/completions  (Gemini)
                       https://api.openai.com/v1/chat/completions  (OpenAI)   http://127.0.0.1:11434/v1/chat/completions (Ollama)
   CDR_LLM_KEY    API key (optional for local servers)
-  CDR_LLM_MODEL  model name, e.g. gemini-3.8-flash
+  CDR_LLM_MODEL  model name, e.g. gemini-4-hydrogen
   or simply GEMINI_API_KEY (+ optional GEMINI_MODEL) to use Google Gemini.
 
 Only the investigator's question and the suspect labels/numbers are sent - never telecom records. The model only returns
