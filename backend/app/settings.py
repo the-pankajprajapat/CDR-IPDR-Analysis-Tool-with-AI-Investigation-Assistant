@@ -90,6 +90,9 @@ LLM_KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{8,256}$")
 
 def guess_provider(url: str) -> str:
     u = (url or "").lower()
+    # Recognize both the native Gemini API and its former OpenAI-compatible URL.
+    if "generativelanguage.googleapis.com" in u:
+        return "gemini"
     for p, c in LLM_PROVIDERS.items():
         if c["url"] and u.startswith(c["url"].rsplit("/chat/", 1)[0].lower()):
             return p
