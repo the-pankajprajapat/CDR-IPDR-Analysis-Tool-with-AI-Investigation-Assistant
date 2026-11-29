@@ -187,18 +187,47 @@ def route(question: str, suspects: list[dict]) -> dict | None:
 
 
 def list_models(cfg: dict) -> list[str]:
-    """Model names the key can use (GET <base>/models of the OpenAI-compatible API)."""
-    base = cfg["url"].rsplit("/chat/completions", 1)[0]
-    headers = {"Authorization": f"Bearer {cfg['key']}"} if cfg.get("key") else {}
-    try:
-        with urllib.request.urlopen(urllib.request.Request(base + "/models", headers=headers), timeout=TIMEOUT) as r:
-            data = json.loads(r.read())
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"HTTP {e.code}" + (" – the API key was rejected" if e.code in (401, 403) else "")) from None
-    except urllib.error.URLError as e:
-        raise RuntimeError(f"cannot reach {base} ({e.reason})") from None
-    ids = [str(m.get("id", "")).removeprefix("models/") for m in data.get("data", []) if isinstance(m, dict)]
-    if cfg["provider"] == "gemini":   # only text chat models
-        ids = [i for i in ids if i.startswith("gemini") and not re.search(r"embedding|image|tts|audio|live|veo|imagen", i)]
-    ids = set(i for i in ids if i)
-    return sorted((i for i in ids if "flash" in i), reverse=True) + sorted((i for i in ids if "flash" not in i), reverse=True)
+    """List usable text models for the configured provider."""
+    if cfg["provider"] == "gemini":
+        url = "https://generativelanguage.googleapis.com/v1beta/models"
+        headers = {"x-goog-api-key": cfg["key"]} if cfg.get("key") else {}
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=TIMEOUT) as response:
+                data = json.loads(response.read())
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                payload = json.loads(e.read() or b"{}")
+                detail = (payload.get("error") or {}).get("message", "")
+            except Exception:
+                pass
+            raise RuntimeError(f"HTTP {e.code}" + (f": {detail[:300]}" if detail else "")) from None
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"cannot reach {url} ({e.reason})") from None
+        ids = [
+            str(model.get("name", "")).removeprefix("models/")
+            for model in data.get("models", [])
+            if isinstance(model, dict)
+            and "generateContent" in model.get("supportedGenerationMethods", [])
+        ]
+    else:
+        base = cfg["url"].rsplit("/chat/completions", 1)[0]
+        headers = {"Authorization": f"Bearer {cfg['key']}"} if cfg.get("key") else {}
+        try:
+            with urllib.request.urlopen(urllib.request.Request(base + "/models", headers=headers), timeout=TIMEOUT) as response:
+                data = json.loads(response.read())
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"HTTP {e.code}" + (" – the API key was rejected" if e.code in (401, 403) else "")) from None
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"cannot reach {base} ({e.reason})") from None
+        ids = [str(model.get("id", "")) for model in data.get("data", []) if isinstance(model, dict)]
+
+    ids = [model for model in ids if model]
+    if cfg["provider"] == "gemini":
+        ids = [model for model in ids if model.startswith("gemini") and not re.search(
+            r"embedding|image|tts|audio|live|veo|imagen", model, re.I
+        )]
+    ids = set(ids)
+    return sorted((model for model in ids if "flash" in model), reverse=True) + sorted(
+        (model for model in ids if "flash" not in model), reverse=True
+    )
