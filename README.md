@@ -85,7 +85,7 @@ Run the backend tests with `cd backend && .venv/bin/python -m pytest -q tests`.
 | **Common numbers** | Cross-suspect correlation: numbers common to 2+ CDRs with per-target counts, and direct links between suspects (de-duplicated across both CDRs) |
 | **Tower locations** | **All numbers on one map**: each number has its own colour and can be hidden or shown. Places used by several numbers get a multi-colour marker, and ⚑ marks "same place, same time" (≤1 km, ≤30 min). A one-number view shows the tower **sequence/timeline**. Most-used towers, "Incident night" quick filter |
 | **IMEI / SIM** | Handset (IMEI) and SIM (IMSI) change events with evidence; handsets used with more than one number |
-| **Tower dump** | All numbers seen on a site: numbers linked to the case (suspects, CDR targets, their contacts, known handsets, calls to suspects or their contacts from the site), numbers present in 2+ dumps, handsets used with several SIMs |
+| **Tower dump** | **Map of the dump sites**, coloured by requested time window. **⌖ Map** on any number draws its path across the sites in time order. Also: all numbers seen on a site, numbers linked to the case (suspects, CDR targets, their contacts, known handsets, calls to suspects or their contacts from the site), numbers present in 2+ dumps, handsets used with several SIMs |
 | **IPDR / IP lookup** | Public IP + **source port** + timestamp correlation (CGNAT) to identify the subscriber session; subscriber summary; IMEI cross-match with CDRs; app/service usage indicators |
 | **Records explorer** | Every normalised record with filters, shown with its **original file and row number** for verification at source |
 | **Findings & verification** | Human-in-the-loop verification queue |
@@ -133,6 +133,9 @@ Drop the files on the start page, or on any page of an open case. Each file's re
 - **LEA-portal CDR exports** (metadata block, `Target / A Party Number`, `'`-prefixed values, `dd/mm/yyyy`, alphanumeric cell IDs, `A2P`/`P2P` SMS, sender IDs such as `AX-EBILLS-T`, *Disclaimer* footer) match the built-in profile **LEA portal CDR (Indian TSP format)**. Routing columns (LRN, SMS centre, switch/TG) are deliberately not mapped.
 - A CDR requested **by IMEI** often repeats records already present in the CDR of the number. These are reported as *cross-file duplicates* and not imported twice. Only the new numbers are added, so a SIM swap shows up under **IMEI / SIM**.
 - Such exports contain tower addresses but **no latitude/longitude**. The map still works. Each tower is placed **approximately** at the locality or PIN-code centre found in its address, using an offline India PIN-code table bundled in `backend/app/geodata/`. No internet lookup is made. These positions are drawn with dashed circles and labelled *approx.* in the map, the assistant and the reports. Upload a cell-site reference file with the same cell IDs for exact positions; it automatically replaces the approximations.
+- **Tower dumps** are recognised automatically in two formats:
+  - **LEA-portal exports** where *Input Value* is a cell ID. The site is placed approximately from the PIN code in its address.
+  - **Operator dumps such as Airtel's** ("Call Details of CELL ID '404-70-…' from … to …"). A combined `First CGI Lat/Long` column (`26.553988/74.827298`) gives the exact site position, which is named after the nearest post office. Incomplete cell IDs such as `404-70--` are kept but treated as unknown cells. `OUT-CC`/`IN-CC` are read as outgoing/incoming.
 - If a format is not recognised, map the columns once and save the mapping as a new operator profile.
 
 ---
