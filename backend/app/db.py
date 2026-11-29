@@ -169,6 +169,12 @@ CREATE TABLE IF NOT EXISTS towers (
 );
 CREATE INDEX IF NOT EXISTS ix_towers_case_cell ON towers(case_id, cell_id);
 
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT,
+    updated_by TEXT,
+    updated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS mapping_profiles (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT UNIQUE NOT NULL,

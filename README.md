@@ -179,8 +179,22 @@ Configuration (environment variables): `CDR_DATA_DIR` (database and uploads, def
 
 **Out of scope by design:** live interception, fetching real operator data, and treating AI output as a final conclusion.
 
-### Map background
-Maps use a street map from CARTO (OpenStreetMap data) by default. A **map-style button** (top-right of each map) switches between Street map, OpenStreetMap, Light, Satellite (Esri) and *No background (offline)*, and the choice is remembered. Tile images send only the site origin as `Referer`, because OpenStreetMap blocks requests without one ("Access blocked"). The rest of the app keeps `Referrer-Policy: no-referrer`. Without internet the background stays blank, but all markers, lines and tables still work.
+### Map background (MapTiler)
+With a **MapTiler API key** the maps use MapTiler (default style `base-v4`; the map-style button top-right also offers MapTiler Streets, Satellite, Satellite + labels and Topo). Without a key, or if MapTiler rejects the key, the free CARTO / OpenStreetMap maps are used automatically. *No background (offline)* is always available, and your choice is remembered.
+
+**Add your key (any one of these):**
+1. **Easiest:** log in as `admin` → **⚙ Admin & settings** → **Settings (maps)** → paste the key → **Test key** → **Save key**.
+2. `bash start.sh` asks for the key the first time you run it, and saves it in `.env`.
+3. Copy `.env.example` to `.env` and set `MAPTILER_KEY=your_key` (optionally `MAPTILER_STYLE=streets-v2`), then restart.
+
+The key is **never stored in the code or on GitHub**: `.env` is ignored by git, and the Settings page stores it in your local database. A MapTiler key is a *browser* key, sent with every map image, so in the [MapTiler dashboard](https://cloud.maptiler.com/account/keys/) restrict it to your addresses (e.g. `http://127.0.0.1:8000`, `http://localhost:8000`). Tile images send only the site origin as `Referer`, which MapTiler uses for that check and OpenStreetMap requires. The rest of the app keeps `Referrer-Policy: no-referrer`. Without internet the background stays blank, but all markers, lines and tables still work.
+
+### AI assistant – which model?
+* **Default: no external AI model.** The assistant is a built-in, offline engine, so no data leaves the computer:
+  1. `assistant/nlp.py` understands the question (English, Hindi, Hinglish). It translates Hindi/Hinglish keywords, reads phone numbers, suspect names, dates, times, IPs and ports, and picks an *intent* (top contacts, common numbers, night activity, IMEI change, tower dump …) using keyword rules.
+  2. `assistant/engine.py` runs the matching analysis (SQL over the imported records). Every finding cites **file, row, number and timestamp**. If the data cannot answer, it says so and suggests follow-up questions.
+  3. Observations are saved as **pending findings** until an investigator verifies or rejects them.
+* **Optional language model**, e.g. OpenAI `gpt-4o-mini` (the default name) or a local Ollama/vLLM model. Set `CDR_LLM_URL`, `CDR_LLM_MODEL` and `CDR_LLM_KEY` in `.env` (see `.env.example`). It is used **only** when the rule parser does not understand a question, and only to classify it into one of the known intents. It receives just the question and the suspect names/numbers, **never the call/IPDR records**. Settings are temperature 0 and a 12 s timeout, and the output is validated. The answer is still computed by the engine from the records, marked "routed by LLM".
 
 ### Data credits
 `backend/app/geodata/in_pincodes.tsv.gz`: India PIN-code / post-office coordinates from the India Post directory, published on data.gov.in under the Government Open Data License – India, as packaged by [indiapins](https://github.com/pawangeek/indiapins) (MIT). Outliers more than 25 km from a PIN's median were removed. Used only to estimate approximate tower areas.
