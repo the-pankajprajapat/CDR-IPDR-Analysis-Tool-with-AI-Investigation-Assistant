@@ -234,7 +234,15 @@ The key is **never stored in the code or on GitHub**: `.env` is ignored by git, 
   1. `assistant/nlp.py` understands the question (English, Hindi, Hinglish). It translates Hindi/Hinglish keywords, reads phone numbers, suspect names, dates, times, IPs and ports, and picks an *intent* (top contacts, common numbers, night activity, IMEI change, tower dump …) using keyword rules.
   2. `assistant/engine.py` runs the matching analysis (SQL over the imported records). Every finding cites **file, row, number and timestamp**. If the data cannot answer, it says so and suggests follow-up questions.
   3. Observations are saved as **pending findings** until an investigator verifies or rejects them.
-* **Optional language model**, e.g. OpenAI `gpt-4o-mini` (the default name) or a local Ollama/vLLM model. Set `CDR_LLM_URL`, `CDR_LLM_MODEL` and `CDR_LLM_KEY` in `.env` (see `.env.example`). It is used **only** when the rule parser does not understand a question, and only to classify it into one of the known intents. It receives just the question and the suspect names/numbers, **never the call/IPDR records**. Settings are temperature 0 and a 12 s timeout, and the output is validated. The answer is still computed by the engine from the records, marked "routed by LLM".
+* **Optional AI model (e.g. Google Gemini Flash).** It is off by default. It is used **only** when the built-in parser does not understand a question, and only to classify the question into one of the known intents. It receives just the question and the suspect names/numbers, **never the call/IPDR records**. The answer, numbers and citations are still computed from the records on your computer (marked "routed by LLM"). Settings: temperature 0, 20 s timeout, output validated.
+
+  **How to switch it on or change the model:**
+  1. Sign in as `admin` → **⚙ Admin & settings** → **Settings (maps & AI)** → **AI model for the assistant**.
+  2. Provider: **Google Gemini**. Paste your key from [aistudio.google.com](https://aistudio.google.com) → *Get API key*.
+  3. Press **Load models** and pick a Flash model (e.g. `gemini-3.8-flash`, or `gemini-2.5-flash`). Model names change over time; the list shows what your key can use.
+  4. Press **Test**, then **Save**. To change the model later, choose another name and press **Save** (the key is kept). Choose **Off** to go back to offline only.
+
+  Other choices are **OpenAI**, a **local model with Ollama** (nothing leaves the computer) or any **OpenAI-compatible server**. You can also set it in `.env` instead: `GEMINI_API_KEY=…` (+ optional `GEMINI_MODEL=…`), or `CDR_LLM_URL`, `CDR_LLM_MODEL`, `CDR_LLM_KEY` (see `.env.example`). Values in `.env` override the Admin page. The key is stored in the local database or `.env`, never in the code or on GitHub.
 
 ### Data credits
 `backend/app/geodata/in_pincodes.tsv.gz`: India PIN-code / post-office coordinates from the India Post directory, published on data.gov.in under the Government Open Data License – India, as packaged by [indiapins](https://github.com/pawangeek/indiapins) (MIT). Outliers more than 25 km from a PIN's median were removed. Used only to estimate approximate tower areas.

@@ -71,3 +71,46 @@ def map_config() -> dict:
 
 def mask(key: str | None) -> str | None:
     return (key[:4] + "…" + key[-2:]) if key and len(key) > 8 else key
+
+
+# ---------------------------------------------------------------------------
+# AI model (optional LLM question router) - any OpenAI-compatible chat-completions API
+# ---------------------------------------------------------------------------
+LLM_PROVIDERS = {
+    "off": {"label": "Off – built-in offline parser only", "url": "", "model": "", "needs_key": False},
+    "gemini": {"label": "Google Gemini (AI Studio key)", "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+               "model": "gemini-3.8-flash", "needs_key": True},
+    "openai": {"label": "OpenAI", "url": "https://api.openai.com/v1/chat/completions", "model": "gpt-4o-mini", "needs_key": True},
+    "ollama": {"label": "Local model (Ollama on this computer)", "url": "http://127.0.0.1:11434/v1/chat/completions",
+               "model": "llama3.1", "needs_key": False},
+    "custom": {"label": "Other OpenAI-compatible server", "url": "", "model": "", "needs_key": False},
+}
+LLM_KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{8,256}$")
+
+
+def guess_provider(url: str) -> str:
+    u = (url or "").lower()
+    for p, c in LLM_PROVIDERS.items():
+        if c["url"] and u.startswith(c["url"].rsplit("/chat/", 1)[0].lower()):
+            return p
+    return "custom" if u else "off"
+
+
+def llm_config() -> dict:
+    """Effective AI-model settings. Priority: environment / .env (CDR_LLM_URL, CDR_LLM_MODEL, CDR_LLM_KEY, or just
+    GEMINI_API_KEY) > Admin settings saved in the database."""
+    env_url = os.environ.get("CDR_LLM_URL", "").strip()
+    gem_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if env_url or gem_key:
+        url = env_url or LLM_PROVIDERS["gemini"]["url"]
+        provider = guess_provider(url)
+        key = os.environ.get("CDR_LLM_KEY", "").strip() or (gem_key if provider == "gemini" else "")
+        model = (os.environ.get("CDR_LLM_MODEL") or (os.environ.get("GEMINI_MODEL") if provider == "gemini" else "")
+                 or LLM_PROVIDERS.get(provider, {}).get("model") or "gpt-4o-mini").strip()
+        return {"provider": provider, "url": url, "key": key or None, "model": model, "source": "environment / .env"}
+    provider = get("llm_provider") or "off"
+    if provider not in LLM_PROVIDERS or provider == "off":
+        return {"provider": "off", "url": "", "key": None, "model": "", "source": None}
+    preset = LLM_PROVIDERS[provider]
+    return {"provider": provider, "url": (get("llm_url") or preset["url"]).strip(), "key": get("llm_key") or None,
+            "model": (get("llm_model") or preset["model"]).strip(), "source": "admin settings"}

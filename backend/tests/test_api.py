@@ -534,3 +534,90 @@ def test_airtel_gprs_ipv6_request(client, io_h):
     r2 = [x for x in s["requests"] if x["value"] == "2401:4900:aaaa:bbbb::1"][0]
     assert [h["msisdn"] for h in r2["resolved"]] == ["9000000099"]
     client.delete(f"/api/cases/{cid}", headers=login(client, "admin", "Admin@123"))
+
+
+def test_ai_model_settings_gemini(client, io_h, case_id, monkeypatch):
+    """Admin -> Settings -> AI model: choose Google Gemini Flash, list models, test, save, and the assistant routes an
+    unrecognised question through it. A local mock of Google's OpenAI-compatible API stands in for the internet."""
+    import json as _json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from app import settings as S
+
+    seen = []
+
+    class Mock(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, obj):
+            b = _json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def do_GET(self):
+            if self.headers.get("Authorization") != "Bearer AIzaTESTKEY123456":
+                return self._send(401, {"error": {"message": "API key not valid"}})
+            self._send(200, {"data": [{"id": "models/gemini-3.8-flash"}, {"id": "models/gemini-2.5-flash"},
+                                      {"id": "models/text-embedding-004"}, {"id": "models/gemini-3.8-pro"}]})
+
+        def do_POST(self):
+            body = _json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(body)
+            if self.headers.get("Authorization") != "Bearer AIzaTESTKEY123456":
+                return self._send(401, {"error": {"message": "API key not valid"}})
+            if "reasoning_effort" in body:      # pretend this model does not accept the option -> client retries without
+                return self._send(400, {"error": {"message": "reasoning_effort not supported"}})
+            q = body["messages"][0]["content"]
+            out = {"intent": "top", "parties": ["9829012345"], "start": None, "end": None}
+            self._send(200, {"choices": [{"message": {"content": "```json\n" + _json.dumps(out) + "\n```"}}]})
+
+    srv = HTTPServer(("127.0.0.1", 0), Mock)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_port}/v1beta/openai/chat/completions"
+    for k in ("CDR_LLM_URL", "CDR_LLM_KEY", "CDR_LLM_MODEL", "GEMINI_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setitem(S.LLM_PROVIDERS, "gemini", {**S.LLM_PROVIDERS["gemini"], "url": url})
+    adm = login(client, "admin", "Admin@123")
+
+    assert client.get("/api/settings/llm", headers=io_h).status_code == 403          # admins only
+    d = client.get("/api/settings/llm", headers=adm).json()
+    assert d["provider"] == "off" and not d["enabled"] and "gemini" in d["providers"]
+
+    g = {"provider": "gemini", "model": "gemini-3.8-flash", "key": "AIzaTESTKEY123456"}
+    m = client.post("/api/settings/llm/models", json=g, headers=adm).json()["models"]
+    assert m[:2] == ["gemini-3.8-flash", "gemini-2.5-flash"] and "text-embedding-004" not in m
+    bad = client.post("/api/settings/llm/test", json={**g, "key": "AIzaWRONGKEY0000"}, headers=adm).json()
+    assert not bad["ok"] and "401" in bad["message"]
+    t = client.post("/api/settings/llm/test", json=g, headers=adm).json()
+    assert t["ok"] and t["understood"]["intent"] == "top", t
+    assert any("reasoning_effort" in b for b in seen) and "reasoning_effort" not in seen[-1]   # retried without
+
+    assert client.put("/api/settings/llm", json={"provider": "gemini", "model": "gemini-3.8-flash"}, headers=adm).status_code == 400  # no key
+    d = client.put("/api/settings/llm", json=g, headers=adm).json()
+    assert d["enabled"] and d["model"] == "gemini-3.8-flash" and d["key_masked"].startswith("AIza") and "TESTKEY" not in str(d)
+    assert client.get("/api/config", headers=io_h).json()["assistant"] == {"llm_enabled": True, "llm_model": "gemini-3.8-flash"}
+
+    # change only the model; the saved key is kept
+    d = client.put("/api/settings/llm", json={"provider": "gemini", "model": "gemini-2.5-flash"}, headers=adm).json()
+    assert d["model"] == "gemini-2.5-flash" and d["key_masked"]
+
+    seen.clear()
+    a = client.post(f"/api/cases/{case_id}/assistant", json={"question": "zorgle the blorp"}, headers=io_h).json()
+    assert seen and seen[-1]["model"] == "gemini-2.5-flash"
+    sent = seen[-1]["messages"][0]["content"]
+    assert "zorgle the blorp" in sent and "cdr" not in _json.dumps(seen[-1]).lower().replace("cdr/ipdr", "")  # no records sent
+    assert a["intent"] == "top" and a["supported"], a
+
+    # the .env / environment wins over the page
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaENVKEY99999999")
+    d = client.get("/api/settings/llm", headers=adm).json()
+    assert d["env_locked"] and d["provider"] == "gemini" and d["model"] == "gemini-3.8-flash"
+    assert client.put("/api/settings/llm", json=g, headers=adm).status_code == 409
+    monkeypatch.delenv("GEMINI_API_KEY")
+    assert client.put("/api/settings/llm", json={"provider": "off"}, headers=adm).json()["enabled"] is False
+    srv.shutdown()
