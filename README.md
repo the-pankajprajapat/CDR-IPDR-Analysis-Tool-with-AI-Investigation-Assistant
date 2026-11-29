@@ -99,7 +99,7 @@ Run the backend tests with `cd backend && .venv/bin/python -m pytest -q tests`.
 | **Tower locations** | **All numbers on one map**: each number has its own colour and can be hidden or shown. Places used by several numbers get a multi-colour marker, and ⚑ marks "same place, same time" (≤1 km, ≤30 min). A one-number view shows the tower **sequence/timeline**. Most-used towers, "Incident night" quick filter |
 | **IMEI / SIM** | Handset (IMEI) and SIM (IMSI) change events with evidence; handsets used with more than one number |
 | **Tower dump** | **Map of the dump sites**, coloured by requested time window. **⌖ Map** on any number draws its path across the sites in time order. Also: all numbers seen on a site, numbers linked to the case (suspects, CDR targets, their contacts, known handsets, calls to suspects or their contacts from the site), numbers present in 2+ dumps, handsets used with several SIMs |
-| **IPDR / IP lookup** | Public IP + **source port** + timestamp correlation (CGNAT) to identify the subscriber session; subscriber summary; IMEI cross-match with CDRs; app/service usage indicators |
+| **IPDR / IP lookup** | Public IP (**IPv4 or IPv6**) + **source port** + timestamp correlation (CGNAT) to identify the subscriber session; list of IPDR requests (by mobile number or by public IP); subscriber summary; where a subscriber used data (cell map + sequence); IMEI cross-match with CDRs; app/service usage indicators |
 | **Records explorer** | Every normalised record with filters, shown with its **original file and row number** for verification at source |
 | **Findings & verification** | Human-in-the-loop verification queue |
 | **Reports** | PDF investigation report (draft) and Excel workbook |
@@ -142,6 +142,22 @@ Drop the files on the start page, or on any page of an open case. Each file's re
 | **Cell-site reference list** (cell ID → location) | **Cell-tower reference list** | cell ID, latitude, longitude (address, azimuth optional) | map, tower timeline, co-location |
 | **Tower dump** (all numbers on a site in a time window) | **Tower dump** | A party, date/time (B party, cell ID, IMEI recommended) | Tower dump page, cross-dump and case-link analysis |
 | IPDR | **IPDR** | subscriber, public IP, start time (port recommended) | IP lookup, app usage |
+
+### IPDR in the operator portal format (e.g. Airtel “Dynamic IPDR”)
+
+Real IPDR files from the LEA portal start with a few lines such as *BHARTI AIRTEL LTD / Pan India / Dynamic IPDR OF Mobile No : 98xxxxxxxx from … to …* (or *… OF PUBLIC IP4 : 106.x.x.x …*), then the column headings, and end with *This is System generated report…*. The app handles this automatically:
+
+| What | How it is handled |
+|---|---|
+| Heading lines | Read as file details: **requested for** (mobile number or public IP) and **period**. The footer line is skipped, not reported as an error. |
+| Columns | `Source_Public_IPv4/IPv6/Port`, `Destination_IP4/IP6/Port`, `Event_Start_Time`, `Session_Start/End_Time`, `Charging_ID`, `IMEI`, `IMSI`, `2g/4g/5g`, `CGI Latitude/Longitude/CGI` and others are mapped by the built-in profile *Airtel IPDR (LEA portal format)*. Other layouts are auto-mapped by name. |
+| One row per connection | Every connection (event) is kept with its exact time, so IP + port + time lookups are precise. Rows are grouped into **sessions** by `Charging_ID`. |
+| Data volume | The operator repeats the *session* total on every connection row, so volume is counted **once per session** (adding all rows would overstate it many times). |
+| IPv6 | Many records have only an IPv6 address. Each mobile data session gets its own IPv6 /64 network, so an IPv6 address identifies the subscriber **without a port**; another address in the same /64 is reported as “same session”. |
+| Location | `CGI` with its latitude/longitude is saved as a cell site, so “where did this number use data” works without a separate cell-site list. |
+| Targets | An IPDR requested for a mobile number adds that number as a target. An IPDR of a public IP lists everyone who shared the IP (CGNAT), so give the exact time **and** source port to identify one person. |
+
+Typical speed: about 70,000 rows (23 MB) import in about 8 seconds.
 
 - **LEA-portal CDR exports** (metadata block, `Target / A Party Number`, `'`-prefixed values, `dd/mm/yyyy`, alphanumeric cell IDs, `A2P`/`P2P` SMS, sender IDs such as `AX-EBILLS-T`, *Disclaimer* footer) match the built-in profile **LEA portal CDR (Indian TSP format)**. Routing columns (LRN, SMS centre, switch/TG) are deliberately not mapped.
 - A CDR requested **by IMEI** often repeats records already present in the CDR of the number. These are reported as *cross-file duplicates* and not imported twice. Only the new numbers are added, so a SIM swap shows up under **IMEI / SIM**.

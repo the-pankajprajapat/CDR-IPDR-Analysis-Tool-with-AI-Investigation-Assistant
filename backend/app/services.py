@@ -7,6 +7,7 @@ Ranges below are well-known public allocations of the respective providers.
 from __future__ import annotations
 
 import ipaddress
+from functools import lru_cache
 
 IP_RANGES = [
     ("157.240.0.0/16", "WhatsApp / Facebook / Instagram (Meta)", "medium"),
@@ -25,6 +26,39 @@ IP_RANGES = [
     ("17.0.0.0/8", "Apple services (iMessage / FaceTime / iCloud)", "medium"),
     ("20.0.0.0/11", "Microsoft services", "low"),
     ("185.213.154.0/24", "VPN provider exit node", "medium"),
+    # more Meta / Google / CDN allocations seen in Indian IPDRs
+    ("57.144.0.0/14", "WhatsApp / Facebook / Instagram (Meta)", "medium"),
+    ("163.70.128.0/17", "WhatsApp / Facebook / Instagram (Meta)", "medium"),
+    ("102.132.96.0/20", "WhatsApp / Facebook / Instagram (Meta)", "medium"),
+    ("185.60.216.0/22", "WhatsApp / Facebook / Instagram (Meta)", "medium"),
+    ("74.125.0.0/16", "Google services (Gmail / YouTube / Search)", "medium"),
+    ("173.194.0.0/16", "Google services (Gmail / YouTube / Search)", "medium"),
+    ("64.233.160.0/19", "Google services (Gmail / YouTube / Search)", "medium"),
+    ("108.177.0.0/17", "Google services (Gmail / YouTube / Search)", "medium"),
+    ("8.8.4.0/24", "Google Public DNS", "high"),
+    ("1.1.1.0/24", "Cloudflare DNS", "high"),
+    ("23.32.0.0/11", "Akamai CDN - hosted website/app", "low"),
+    ("96.16.0.0/15", "Akamai CDN - hosted website/app", "low"),
+    ("2.16.0.0/13", "Akamai CDN - hosted website/app", "low"),
+    ("43.204.0.0/15", "Amazon AWS (Mumbai) - hosted app/service", "low"),
+    ("3.6.0.0/15", "Amazon AWS (Mumbai) - hosted app/service", "low"),
+    # IPv6
+    ("2a03:2880::/32", "WhatsApp / Facebook / Instagram (Meta)", "medium"),
+    ("2404:6800::/32", "Google services (Gmail / YouTube / Search)", "medium"),
+    ("2607:f8b0::/32", "Google services (Gmail / YouTube / Search)", "medium"),
+    ("2a00:1450::/32", "Google services (Gmail / YouTube / Search)", "medium"),
+    ("2001:4860::/32", "Google services (Gmail / YouTube / Search)", "medium"),
+    ("2001:67c:4e8::/48", "Telegram", "high"),
+    ("2001:b28:f23d::/48", "Telegram", "high"),
+    ("2001:b28:f23f::/48", "Telegram", "high"),
+    ("2a0a:f280::/32", "Telegram", "high"),
+    ("2620:149::/32", "Apple services (iMessage / FaceTime / iCloud)", "medium"),
+    ("2403:300::/32", "Apple services (iMessage / FaceTime / iCloud)", "medium"),
+    ("2606:4700::/32", "Cloudflare CDN - hosted website/app", "low"),
+    ("2600:1400::/24", "Akamai CDN - hosted website/app", "low"),
+    ("2a02:26f0::/29", "Akamai CDN - hosted website/app", "low"),
+    ("2600:1f00::/24", "Amazon AWS - hosted app/service", "low"),
+    ("2603:1000::/24", "Microsoft services", "low"),
 ]
 _NETS = [(ipaddress.ip_network(n), label, conf) for n, label, conf in IP_RANGES]
 
@@ -50,6 +84,7 @@ PORT_HINTS = {
 }
 
 
+@lru_cache(maxsize=65536)
 def classify(dest_ip: str | None, dest_port: int | None) -> str:
     """Return a short service label."""
     label = None

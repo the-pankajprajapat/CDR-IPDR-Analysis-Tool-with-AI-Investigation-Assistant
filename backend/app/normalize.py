@@ -1,6 +1,8 @@
 """Value-level normalisation for telecom records."""
 from __future__ import annotations
 
+import ipaddress
+from functools import lru_cache
 import re
 from datetime import datetime, timedelta
 
@@ -73,21 +75,36 @@ def _excel_serial(s: str):
     return None
 
 
+_last_fmt = [None]
+
+
+@lru_cache(maxsize=262144)
+def _parse_dt_str(dt_s: str) -> datetime | None:
+    """Parse one timestamp string. The format that worked last time is tried first (a file uses one format),
+    and repeated values (session start/end on every event row) are cached."""
+    dt_s = re.sub(r"\.\d+$", "", dt_s)  # drop fractional seconds
+    f0 = _last_fmt[0]
+    if f0:
+        try:
+            return datetime.strptime(dt_s, f0)
+        except ValueError:
+            pass
+    for f in (*DT_FORMATS, *DATE_FORMATS):
+        if f == f0:
+            continue
+        try:
+            d = datetime.strptime(dt_s, f)
+            _last_fmt[0] = f
+            return d
+        except ValueError:
+            pass
+    return _excel_serial(dt_s)
+
+
 def parse_datetime(dt_val=None, date_val=None, time_val=None) -> datetime | None:
     dt_s = clean(dt_val)
     if dt_s:
-        dt_s = re.sub(r"\.\d+$", "", dt_s)  # drop fractional seconds
-        for f in DT_FORMATS:
-            try:
-                return datetime.strptime(dt_s, f)
-            except ValueError:
-                pass
-        for f in DATE_FORMATS:
-            try:
-                return datetime.strptime(dt_s, f)
-            except ValueError:
-                pass
-        return _excel_serial(dt_s)
+        return _parse_dt_str(dt_s)
     d_s, t_s = clean(date_val), clean(time_val)
     if not d_s:
         return None
@@ -194,9 +211,40 @@ def split_latlon(v):
 
 
 def norm_ip(v) -> str:
+    """IPv4 (optionally 'ip:port') -> 'a.b.c.d'; IPv6 (optionally '[v6]:port') -> compressed form ('2401:4900::1')."""
     s = clean(v)
     m = re.match(r"^\s*(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?", s)
-    return m.group(1) if m else s
+    if m:
+        return m.group(1)
+    if ":" in s:
+        v6 = s.strip("[]").split("]")[0].split("/")[0].split("%")[0]
+        try:
+            return ipaddress.IPv6Address(v6).compressed
+        except ValueError:
+            pass
+    return s
+
+
+def ip6_prefix(v6: str | None) -> str | None:
+    """The /64 network of an IPv6 address - mobile operators give each subscriber session its own /64."""
+    if not v6:
+        return None
+    try:
+        return str(ipaddress.IPv6Network(f"{v6}/64", strict=False))
+    except ValueError:
+        return None
+
+
+def is_ipv6(v: str | None) -> bool:
+    return bool(v) and ":" in v and _try6(v)
+
+
+def _try6(v: str) -> bool:
+    try:
+        ipaddress.IPv6Address(v.strip("[]"))
+        return True
+    except ValueError:
+        return False
 
 
 def to_int(v) -> int | None:

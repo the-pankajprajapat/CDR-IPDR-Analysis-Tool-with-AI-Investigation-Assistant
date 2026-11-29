@@ -168,8 +168,8 @@ def build_pdf(case_id: int, user: dict) -> bytes:
                     [[s["label"], s["sessions"], s["first"], s["last"], s["ips"], ", ".join(s["imeis"]), ", ".join(s["imei_in_cdr"]) or "-"]
                      for s in d["ipdr"]["subscribers"]]))
     st.append(Spacer(1, 4))
-    st.append(table(["Subscriber", "Service indicator", "Sessions", "Night", "MB", "First", "Last"],
-                    [[u["label"], u["service"], u["sessions"], u["night"], round(u["bytes"] / 1e6, 1), u["first"], u["last"]]
+    st.append(table(["Subscriber", "Service indicator", "Records", "Night", "Volume", "First", "Last"],
+                    [[u["label"], u["service"], u["sessions"], u["night"], A.mb(u["bytes"]), u["first"], u["last"]]
                      for u in d["apps"] if u["label"] in {s["label"] for s in d["ipdr"]["subscribers"] if s["is_suspect"]}]))
 
     if d["tdump"]:

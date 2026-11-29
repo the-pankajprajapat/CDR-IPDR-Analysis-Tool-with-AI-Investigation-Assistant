@@ -11,6 +11,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
 from . import db
+from . import normalize as N
 
 NIGHT_START, NIGHT_END = 22, 6  # 22:00 - 06:00
 
@@ -33,6 +34,13 @@ def haversine_km(lat1, lon1, lat2, lon2) -> float:
     dp, dl = p2 - p1, math.radians(lon2 - lon1)
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
     return 2 * r * math.asin(math.sqrt(a))
+
+
+def mb(b) -> str:
+    """Bytes as 'x.x MB'; '-' when the volume is not known (event-style IPDR: volume belongs to the whole session)."""
+    if b is None:
+        return "-"
+    return f"{b / 1e9:.2f} GB" if b >= 1e9 else f"{b / 1e6:.1f} MB"
 
 
 def fmt_dur(sec: int | None) -> str:
@@ -84,7 +92,9 @@ class Ctx:
         return {"kind": "ipdr", "id": r["id"], "file": self.files.get(r["file_id"], "?"), "file_id": r["file_id"],
                 "row": r["row_no"], "msisdn": r["msisdn"], "ts": r["start_ts"], "end": r["end_ts"],
                 "public_ip": r["public_ip"], "public_port": r["public_port"], "dest_ip": r["dest_ip"],
-                "dest_port": r["dest_port"], "service": r["service"], "imei": r["imei"], "cell": r["cell_id"]}
+                "dest_port": r["dest_port"], "service": r["service"], "imei": r["imei"], "cell": r["cell_id"],
+                "public_ip6": r.get("public_ip6"), "session_id": r.get("session_id"), "session_start": r.get("session_start"),
+                "private_ip": r.get("private_ip"), "lat": r.get("lat"), "lon": r.get("lon")}
 
 
 def fetch_cdr(case_id: int, target=None, other=None, start=None, end=None, tod=None, ids=None,
@@ -626,20 +636,41 @@ def fetch_ipdr(case_id: int, msisdn=None, start=None, end=None, public_ip=None, 
     return db.query(sql + " ORDER BY start_ts, id", p)
 
 
+MAX_LOOKUP_ROWS = 400
+
+
 def ip_lookup(case_id: int, ip: str, ts: str | None = None, port: int | None = None, tolerance_s: int = 60) -> dict:
+    """Which subscriber held public IP (IPv4 + port, or IPv6) at time `ts`?
+    IPv4: rows active in [start - tol, end + tol]; same public port = STRONG (CGNAT gives each user its own ports).
+    IPv6: exact address = STRONG, same /64 prefix = the same subscriber session (operators give one /64 per session).
+    Without `ts` every row for that IP is summarised per subscriber."""
     ctx = Ctx(case_id)
-    rows = fetch_ipdr(case_id, public_ip=ip)
-    if not rows:
-        rows = db.query("SELECT * FROM ipdr WHERE case_id=? AND (private_ip=? OR dest_ip=?) ORDER BY start_ts", (case_id, ip, ip))
+    ip = N.norm_ip(ip)
+    v6 = N.is_ipv6(ip)
+    where, params = ("public_ip=?", [ip]) if not v6 else ("(public_ip6=? OR ip6_prefix=?)", [ip, N.ip6_prefix(ip)])
+    base = f"FROM ipdr WHERE case_id=? AND {where}"
+    total = db.query_one(f"SELECT COUNT(*) c {base}", [case_id, *params])["c"]
+    matched_on = "public"
+    if not total:
+        where, params = ("(private_ip=? OR dest_ip=?)", [ip, ip])
+        base = f"FROM ipdr WHERE case_id=? AND {where}"
+        total = db.query_one(f"SELECT COUNT(*) c {base}", [case_id, *params])["c"]
+        matched_on = "private_or_destination" if total else None
+    sql, p = f"SELECT * {base}", [case_id, *params]
+    t = None
+    if ts:
+        t = parse(ts)
+        lo, hi = N.fmt_ts(t - timedelta(seconds=tolerance_s)), N.fmt_ts(t + timedelta(seconds=tolerance_s))
+        sql += " AND start_ts<=? AND COALESCE(end_ts,start_ts)>=?"
+        p += [hi, lo]
+    rows = db.query(sql + " ORDER BY start_ts, id", p)
     matches = []
     for r in rows:
-        if ts:
-            t = parse(ts)
-            st = parse(r["start_ts"]) - timedelta(seconds=tolerance_s)
-            en = parse(r["end_ts"] or r["start_ts"]) + timedelta(seconds=tolerance_s)
-            if not (st <= t <= en):
-                continue
-        if not ts:
+        if v6 and matched_on == "public":
+            strength = "strong" if r["public_ip6"] == ip else "ipv6_prefix"
+            if not ts:
+                strength = "ip_only" if strength != "strong" else "ipv6_exact"
+        elif not ts:
             strength = "ip_only"
         elif port is None or r["public_port"] is None:
             strength = "ip_time"
@@ -647,49 +678,152 @@ def ip_lookup(case_id: int, ip: str, ts: str | None = None, port: int | None = N
             strength = "strong"
         else:
             strength = "port_mismatch"
-        matches.append({**ctx.ev(r, "ipdr"), "strength": strength, "label": ctx.short(r["msisdn"] or "")})
-    strong = [m for m in matches if m["strength"] == "strong"]
-    others = [m for m in matches if m["strength"] != "strong"]
-    return {"ip": ip, "port": port, "ts": ts, "tolerance_s": tolerance_s, "strong": strong, "other": others,
-            "subscribers": sorted({m["msisdn"] for m in matches if m["msisdn"]}), "total_rows_for_ip": len(rows)}
+        m = {**ctx.ev(r, "ipdr"), "strength": strength, "label": ctx.short(r["msisdn"] or "")}
+        if t:
+            m["delta_s"] = int((parse(r["start_ts"]) - t).total_seconds())
+        matches.append(m)
+    # per-subscriber summary (all matching rows, not just the listed ones)
+    by: dict = {}
+    for m in matches:
+        b = by.setdefault(m["msisdn"], {"msisdn": m["msisdn"], "label": m["label"], "rows": 0, "strong": 0, "first": m["ts"],
+                                        "last": m["ts"], "ports": set(), "imeis": set(), "cells": set(), "ids": []})
+        b["rows"] += 1
+        b["strong"] += m["strength"] in ("strong", "ipv6_exact")
+        b["first"], b["last"] = min(b["first"], m["ts"]), max(b["last"], m["ts"])
+        if m["public_port"] is not None:
+            b["ports"].add(m["public_port"])
+        if m["imei"]:
+            b["imeis"].add(m["imei"])
+        if m["cell"]:
+            b["cells"].add(m["cell"])
+        if len(b["ids"]) < 5:
+            b["ids"].append(m["id"])
+    subs = sorted(by.values(), key=lambda b: (-b["strong"], -b["rows"]))
+    for b in subs:
+        b["ports_count"], b["ports"] = len(b["ports"]), sorted(b["ports"])[:6]
+        b["imeis"], b["cells"] = sorted(b["imeis"]), sorted(b["cells"])[:4]
+        b["is_suspect"] = b["msisdn"] in ctx.suspects
+    strong = [m for m in matches if m["strength"] in ("strong", "ipv6_exact")]
+    others = [m for m in matches if m["strength"] not in ("strong", "ipv6_exact")]
+    if t:
+        strong.sort(key=lambda m: abs(m.get("delta_s", 0)))
+    return {"ip": ip, "ipv6": v6, "port": port, "ts": ts, "tolerance_s": tolerance_s, "matched_on": matched_on,
+            "strong": strong[:MAX_LOOKUP_ROWS], "other": others[:MAX_LOOKUP_ROWS],
+            "strong_total": len(strong), "other_total": len(others), "matching_rows": len(matches),
+            "subscribers": [b["msisdn"] for b in subs if b["msisdn"]], "by_subscriber": subs, "total_rows_for_ip": total}
+
+
+def _session_volume_sql(case_id: int, extra: str = "", params=()) -> str:
+    """Volumes counted once per session: event-style IPDRs repeat the session volume on every row."""
+    return ("SELECT msisdn, SUM(up) up, SUM(down) down, COUNT(*) sessions FROM ("
+            " SELECT msisdn, MAX(COALESCE(bytes_up,0)) up, MAX(COALESCE(bytes_down,0)) down FROM ipdr"
+            f" WHERE case_id=? AND session_id IS NOT NULL {extra} GROUP BY msisdn, session_id, COALESCE(session_start, '')"
+            " UNION ALL"
+            " SELECT msisdn, COALESCE(bytes_up,0), COALESCE(bytes_down,0) FROM ipdr"
+            f" WHERE case_id=? AND session_id IS NULL {extra}) GROUP BY msisdn")
 
 
 def ipdr_summary(case_id: int) -> dict:
     ctx = Ctx(case_id)
-    subs = db.query("SELECT msisdn, COUNT(*) sessions, MIN(start_ts) first, MAX(start_ts) last, "
-                    "SUM(COALESCE(bytes_up,0)) up, SUM(COALESCE(bytes_down,0)) down, COUNT(DISTINCT public_ip) ips, "
-                    "GROUP_CONCAT(DISTINCT imei) imeis FROM ipdr WHERE case_id=? GROUP BY msisdn ORDER BY sessions DESC", (case_id,))
+    subs = db.query("SELECT msisdn, COUNT(*) events, MIN(start_ts) first, MAX(start_ts) last, "
+                    "COUNT(DISTINCT public_ip) ips, COUNT(DISTINCT ip6_prefix) ip6s, COUNT(DISTINCT cell_id) cells, "
+                    "SUM(CASE WHEN session_id IS NOT NULL THEN 1 ELSE 0 END) ev_rows, "
+                    "GROUP_CONCAT(DISTINCT imei) imeis, GROUP_CONCAT(DISTINCT rat) rats FROM ipdr WHERE case_id=? "
+                    "GROUP BY msisdn ORDER BY events DESC", (case_id,))
+    vol = {r["msisdn"]: r for r in db.query(_session_volume_sql(case_id), (case_id, case_id))}
     cdr_imeis = defaultdict(set)
     for r in db.query("SELECT DISTINCT target, imei FROM cdr WHERE case_id=? AND imei IS NOT NULL", (case_id,)):
         cdr_imeis[r["imei"]].add(r["target"])
     for s in subs:
+        v = vol.get(s["msisdn"]) or {}
+        s["up"], s["down"], s["sessions"] = v.get("up") or 0, v.get("down") or 0, v.get("sessions") or s["events"]
         s["label"] = ctx.short(s["msisdn"] or "")
         s["is_suspect"] = s["msisdn"] in ctx.suspects
         s["imeis"] = (s["imeis"] or "").split(",") if s["imeis"] else []
+        s["rats"] = (s["rats"] or "").split(",") if s["rats"] else []
         s["imei_in_cdr"] = sorted({ctx.short(t) for i in s["imeis"] for t in cdr_imeis.get(i, ())})
-    return {"subscribers": subs, "sessions": sum(s["sessions"] for s in subs)}
+    # files requested for a public IP (LEA "IPDR of PUBLIC IP4 x from .. to ..") -> quick lookups
+    requests = []
+    for f in db.query("SELECT id, filename, report_json FROM files WHERE case_id=? AND kind='ipdr' ORDER BY id", (case_id,)):
+        try:
+            import json
+            info = (json.loads(f["report_json"] or "{}").get("file_info") or {})
+        except ValueError:
+            info = {}
+        if info.get("input_type") in ("PUBLIC IP", "MSISDN", "IMEI"):
+            n = db.query_one("SELECT COUNT(DISTINCT msisdn) n, COUNT(*) c FROM ipdr WHERE file_id=?", (f["id"],))
+            requests.append({"file": f["filename"], "file_id": f["id"], "type": info["input_type"], "value": info.get("input_value"),
+                             "period": (info.get("fields") or {}).get("Requested period"), "subscribers": n["n"], "rows": n["c"]})
+    sample = db.query_one("SELECT public_ip, public_port, start_ts FROM ipdr WHERE case_id=? AND public_ip IS NOT NULL "
+                          "AND public_port IS NOT NULL ORDER BY id LIMIT 1", (case_id,))
+    return {"subscribers": subs, "sessions": sum(s["sessions"] for s in subs), "events": sum(s["events"] for s in subs),
+            "has_events": any(s["ev_rows"] for s in subs), "requests": requests, "sample": sample}
+
+
+def ipdr_cells(case_id: int, msisdn: str, start=None, end=None) -> dict:
+    """Where the subscriber used mobile data: cells (with coordinates from the IPDR itself or the cell-site list) and the
+    chronological sequence of cell changes."""
+    ctx = Ctx(case_id)
+    sql, p = ("SELECT i.cell_id, MIN(i.start_ts) first, MAX(i.start_ts) last, COUNT(*) records, "
+              "COALESCE(MAX(i.lat), MAX(t.lat)) lat, COALESCE(MAX(i.lon), MAX(t.lon)) lon, MAX(t.address) address "
+              "FROM ipdr i LEFT JOIN towers t ON t.case_id=i.case_id AND t.cell_id=i.cell_id "
+              "WHERE i.case_id=? AND i.msisdn=? AND i.cell_id IS NOT NULL", [case_id, msisdn])
+    if start:
+        sql += " AND i.start_ts>=?"
+        p.append(start)
+    if end:
+        sql += " AND i.start_ts<=?"
+        p.append(end)
+    cells = db.query(sql + " GROUP BY i.cell_id ORDER BY first", p)
+    seq, last = [], None
+    q, qp = "SELECT start_ts, cell_id, id FROM ipdr WHERE case_id=? AND msisdn=? AND cell_id IS NOT NULL", [case_id, msisdn]
+    if start:
+        q += " AND start_ts>=?"
+        qp.append(start)
+    if end:
+        q += " AND start_ts<=?"
+        qp.append(end)
+    for r in db.query(q + " ORDER BY start_ts, id", qp):
+        if r["cell_id"] != last:
+            seq.append({"ts": r["start_ts"], "cell": r["cell_id"], "id": r["id"]})
+            last = r["cell_id"]
+    return {"msisdn": msisdn, "label": ctx.short(msisdn), "cells": cells, "sequence": seq[:500], "changes": max(0, len(seq) - 1)}
 
 
 def app_usage(case_id: int, msisdn: str | None = None, start=None, end=None) -> list[dict]:
+    """Service indicators per subscriber. Volume is shown only for one-row-per-session IPDRs; in event-style
+    IPDRs the session volume cannot be split between the services used in that session."""
     ctx = Ctx(case_id)
-    rows = fetch_ipdr(case_id, msisdn=msisdn, start=start, end=end)
-    agg: dict[tuple, dict] = {}
-    for r in rows:
-        k = (r["msisdn"], r["service"] or "Unclassified")
-        a = agg.setdefault(k, {"msisdn": r["msisdn"], "label": ctx.short(r["msisdn"] or ""), "service": k[1],
-                               "sessions": 0, "bytes": 0, "night": 0, "first": r["start_ts"], "last": r["start_ts"],
-                               "dest_ips": set(), "ids": []})
-        a["sessions"] += 1
-        a["bytes"] += (r["bytes_up"] or 0) + (r["bytes_down"] or 0)
-        a["night"] += is_night(r["start_ts"])
-        a["last"] = r["start_ts"]
-        a["dest_ips"].add(f"{r['dest_ip']}:{r['dest_port']}")
-        if len(a["ids"]) < 20:
-            a["ids"].append(r["id"])
-    out = sorted(agg.values(), key=lambda a: (a["msisdn"] or "", -a["sessions"]))
-    for a in out:
-        a["dest_ips"] = sorted(a["dest_ips"])[:8]
-    return out
+    sql, p = ("SELECT msisdn, COALESCE(service,'Unclassified') service, COUNT(*) sessions, MIN(start_ts) first, "
+              "MAX(start_ts) last, SUM(CASE WHEN session_id IS NULL THEN COALESCE(bytes_up,0)+COALESCE(bytes_down,0) END) bytes, "
+              f"SUM(CASE WHEN CAST(substr(start_ts,12,2) AS INTEGER)>={NIGHT_START} OR CAST(substr(start_ts,12,2) AS INTEGER)<{NIGHT_END} THEN 1 ELSE 0 END) night, "
+              "COUNT(DISTINCT session_id) sess_ids "
+              "FROM ipdr WHERE case_id=?", [case_id])
+    if msisdn:
+        sql += " AND msisdn=?"
+        p.append(msisdn)
+    if start:
+        sql += " AND COALESCE(end_ts,start_ts)>=?"
+        p.append(start)
+    if end:
+        sql += " AND start_ts<=?"
+        p.append(end)
+    agg = db.query(sql + " GROUP BY msisdn, COALESCE(service,'Unclassified') ORDER BY msisdn, sessions DESC", p)
+    for a in agg:
+        a["label"] = ctx.short(a["msisdn"] or "")
+        a["events"] = a["sessions"]
+        q = "SELECT id, dest_ip, dest_port FROM ipdr WHERE case_id=? AND msisdn IS ? AND COALESCE(service,'Unclassified')=?"
+        qp = [case_id, a["msisdn"], a["service"]]
+        if start:
+            q += " AND COALESCE(end_ts,start_ts)>=?"
+            qp.append(start)
+        if end:
+            q += " AND start_ts<=?"
+            qp.append(end)
+        ex = db.query(q + " ORDER BY start_ts LIMIT 200", qp)
+        a["ids"] = [r["id"] for r in ex[:20]]
+        a["dest_ips"] = sorted({f"{r['dest_ip']}:{r['dest_port']}" for r in ex})[:8]
+    return agg
 
 
 # ---------------------------------------------------------------------------

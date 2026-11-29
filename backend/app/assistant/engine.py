@@ -17,6 +17,7 @@ from collections import Counter
 
 from .. import analysis as A
 from .. import db
+from .. import normalize
 from . import llm
 from .nlp import Parsed, parse
 
@@ -128,7 +129,24 @@ def answer(case_id: int, question: str, selected: list[str] | None = None) -> di
         p.parties = [s for s in selected if s]
     handler = HANDLERS.get(p.intent, h_unknown)
     needs_cdr = p.intent not in ("ip", "apps", "help", "guilt", "unknown", "towerdump")
+    has_ipdr = bool(db.query_one("SELECT 1 x FROM ipdr WHERE case_id=? LIMIT 1", (case_id,)))
+    ip_only_parties = p.parties and all(n not in tnums for n in p.parties) and all(
+        db.query_one("SELECT 1 x FROM ipdr WHERE case_id=? AND msisdn=? LIMIT 1", (case_id, n)) for n in p.parties)
+    if has_ipdr and p.intent in ("summary", "number", "location", "devices") and (not tnums or ip_only_parties):
+        h_ipdr_profile(a, case_id, tnums)
+        if not a.suggestions:
+            a.suggestions = _default_suggestions(ctx, tnums, a.lang)
+        return a.to_dict()
     if needs_cdr and not tnums:
+        if has_ipdr:
+            a.unsupported(a.L("This case has IPDR (internet) records but no CDR, so call/SMS questions cannot be answered. You can ask "
+                              "who used an IP, which apps a number used, where a number used data, or for an IPDR summary.",
+                              "इस केस में केवल IPDR (इंटरनेट) रिकॉर्ड हैं, CDR नहीं – इसलिए कॉल/SMS के प्रश्नों का उत्तर संभव नहीं। आप पूछ सकते हैं: "
+                              "किसी IP का उपयोग किसने किया, किसी नंबर ने कौन से ऐप उपयोग किए, या IPDR सारांश।"))
+            subs = [r["msisdn"] for r in db.query("SELECT msisdn FROM ipdr WHERE case_id=? AND msisdn IS NOT NULL GROUP BY msisdn "
+                                                  "ORDER BY COUNT(*) DESC LIMIT 2", (case_id,))]
+            a.suggestions = ["Summary of the case"] + [a.L(f"What apps did {n} use?", f"{n} ने कौन से ऐप उपयोग किए?") for n in subs]
+            return a.to_dict()
         a.unsupported(tr("no_cdr", a.lang))
         a.suggestions = _default_suggestions(ctx, tnums, a.lang)
         return a.to_dict()
@@ -777,20 +795,34 @@ def h_ip(a: Answer, case_id, tnums):
         a.unsupported(a.L(f"IP {ip} does not appear in the uploaded IPDR records.", f"IP {ip} अपलोड किए गए IPDR में नहीं मिला।"))
         return
     if not ts:
-        subs = Counter(m["msisdn"] for m in res["other"])
-        a.text = a.L(f"IP {ip} appears in {res['total_rows_for_ip']} IPDR sessions used by {len(subs)} subscriber(s). Add a timestamp and port to identify the specific subscriber (CGNAT IPs are shared).",
-                     f"IP {ip} {res['total_rows_for_ip']} IPDR सेशन में {len(subs)} उपभोक्ताओं द्वारा उपयोग हुआ। विशिष्ट उपभोक्ता पहचानने के लिए समय और पोर्ट दें (CGNAT IP साझा होते हैं)।")
-        for m, c in subs.most_common(8):
-            a.bullet(f"{a.ctx.short(m or '?')}: {c} sessions", [e for e in res["other"] if e["msisdn"] == m], limit=3)
+        subs = res["by_subscriber"]
+        if res.get("ipv6") and len(subs) == 1:
+            b = subs[0]
+            a.text = a.L(f"IPv6 address {ip} belongs to subscriber {b['label']}. Mobile operators give each data session its own IPv6 /64 "
+                         f"network, so an IPv6 address identifies one subscriber session even without a port.",
+                         f"IPv6 पता {ip} उपभोक्ता {b['label']} का है। ऑपरेटर हर डेटा सेशन को अलग IPv6 /64 देते हैं, इसलिए IPv6 पता "
+                         f"बिना पोर्ट के भी एक सेशन की पहचान करता है।")
+            a.bullet(a.L(f"{b['label']}: {b['rows']} records on this address, {b['first']} → {b['last']}, IMEI {', '.join(b['imeis']) or '-'}",
+                         f"{b['label']}: इस पते पर {b['rows']} रिकॉर्ड, {b['first']} → {b['last']}, IMEI {', '.join(b['imeis']) or '-'}"),
+                     [a.ctx.ev(r, "ipdr") for r in A.fetch_ipdr(case_id, ids=b["ids"][:3])], 3)
+            a.filters = {"kind": "ipdr", "msisdn": b["msisdn"]}
+            a.suggestions = [a.L(f"Profile of {b['msisdn']}", f"{b['msisdn']} का प्रोफ़ाइल")]
+            return
+        a.text = a.L(f"IP {ip} appears in {res['total_rows_for_ip']} IPDR records used by {len(subs)} subscriber(s). Add a timestamp and port to identify the specific subscriber (CGNAT IPs are shared).",
+                     f"IP {ip} {res['total_rows_for_ip']} IPDR रिकॉर्ड में {len(subs)} उपभोक्ताओं द्वारा उपयोग हुआ। विशिष्ट उपभोक्ता पहचानने के लिए समय और पोर्ट दें (CGNAT IP साझा होते हैं)।")
+        for b in subs[:8]:
+            a.bullet(f"{b['label'] or '?'}: {b['rows']} records, {b['first']} → {b['last']}, {b['ports_count']} port(s)",
+                     [a.ctx.ev(r, "ipdr") for r in A.fetch_ipdr(case_id, ids=b["ids"][:3])], limit=3)
+        a.filters = {"kind": "ipdr", "public_ip": ip}
         return
     if res["strong"]:
         m = res["strong"][0]
         a.text = a.L(f"Match found: at {ts}, public IP {ip}" + (f" port {a.p.port}" if a.p.port else "") +
-                     f" was allocated to subscriber {m['label']} (session {m['ts']} → {m['end']}, IMEI {m['imei']}).",
+                     f" was allocated to subscriber {m['label']} (" + (f"connection at {m['ts']}, session {m['session_start']} → {m['end']}" if m.get('session_start') else f"session {m['ts']} → {m['end']}") + f", IMEI {m['imei']}).",
                      f"मिलान मिला: {ts} पर सार्वजनिक IP {ip}" + (f" पोर्ट {a.p.port}" if a.p.port else "") +
                      f" उपभोक्ता {m['label']} को आवंटित था (सेशन {m['ts']} → {m['end']}, IMEI {m['imei']})।")
         for m in res["strong"]:
-            a.bullet(a.L(f"STRONG match (IP + port + time): {m['label']}, session {m['ts']} → {m['end']}, destination {m['dest_ip']}:{m['dest_port']} ({m['service']}), cell {m['cell']}",
+            a.bullet(a.L(f"STRONG match (IP + port + time): {m['label']}, " + (f"connection {m['ts']} (session until {m['end']})" if m.get('session_start') else f"session {m['ts']} → {m['end']}") + f", destination {m['dest_ip']}:{m['dest_port']} ({m['service']}), cell {m['cell']}",
                          f"मजबूत मिलान (IP + पोर्ट + समय): {m['label']}, सेशन {m['ts']} → {m['end']}, गंतव्य {m['dest_ip']}:{m['dest_port']} ({m['service']})"), [m])
             imei_targets = db.query("SELECT DISTINCT target FROM cdr WHERE case_id=? AND imei=?", (case_id, m["imei"]))
             if imei_targets:
@@ -798,7 +830,7 @@ def h_ip(a: Answer, case_id, tnums):
                              f"सेशन का IMEI {m['imei']} इनके CDR में भी है: " + ", ".join(_who(a, r["target"]) for r in imei_targets)),
                          [a.ctx.ev(r) for r in db.query("SELECT * FROM cdr WHERE case_id=? AND imei=? ORDER BY ts LIMIT 2", (case_id, m["imei"]))])
     elif not a.p.port and res["other"]:
-        subs = sorted({m["label"] for m in res["other"]})
+        subs = [b["label"] for b in res["by_subscriber"]]
         a.text = a.L(f"At {ts}, public IP {ip} was in use by {len(subs)} subscriber(s): {', '.join(subs)}. This is a shared (CGNAT) address, "
                      f"so the specific user cannot be identified without the source port. Ask the service provider for the source port.",
                      f"{ts} पर सार्वजनिक IP {ip} {len(subs)} उपभोक्ताओं द्वारा उपयोग में था: {', '.join(subs)}। यह साझा (CGNAT) IP है, "
@@ -808,16 +840,78 @@ def h_ip(a: Answer, case_id, tnums):
                      f"{ts} पर IP {ip}" + (f" पोर्ट {a.p.port}" if a.p.port else "") + " से कोई सेशन मेल नहीं खाता।")
     others = res["other"]
     if others:
-        a.bullet(a.L(f"{len(others)} {'other ' if res['strong'] else ''}session(s) used the same public IP around that time" +
+        a.bullet(a.L(f"{res['other_total']} {'other ' if res['strong'] else ''}record(s) used the same public IP around that time" +
                      (" but with a different port — under CGNAT these belong to other users and are excluded by port." if a.p.port else
                       " — without a port, these cannot be distinguished (CGNAT)."),
                      f"उसी समय {len(others)} अन्य सेशन ने भी यही IP उपयोग किया" + (" पर अलग पोर्ट से — ये अन्य उपयोगकर्ता हैं।" if a.p.port else " — पोर्ट के बिना इन्हें अलग नहीं किया जा सकता।")),
                  others, limit=6)
-    rows = [[m["strength"], m["label"], m["ts"], m["end"], f"{m['public_ip']}:{m['public_port']}", f"{m['dest_ip']}:{m['dest_port']}",
-             m["service"], m["imei"], f"{m['file']} #{m['row']}"] for m in res["strong"] + others]
+    rows = [[m["strength"], m["label"], m["ts"], m["end"], f"{m['public_ip'] or m.get('public_ip6')}:{m['public_port']}", f"{m['dest_ip']}:{m['dest_port']}",
+             m["service"], m["imei"], f"{m['file']} #{m['row']}"] for m in (res["strong"] + others)[:200]]
     a.table = {"columns": ["Match", "Subscriber", "Start", "End", "Public IP:port", "Destination", "Service", "IMEI", "Source"], "rows": rows}
     a.filters = {"kind": "ipdr", "public_ip": ip}
     a.suggestions = [a.L(f"What apps did {res['strong'][0]['msisdn']} use?", f"{res['strong'][0]['msisdn']} ने कौन से ऐप उपयोग किए?")] if res["strong"] else []
+
+
+def h_ipdr_profile(a: Answer, case_id, tnums):
+    """Summary from IPDR records: the whole case, or the numbers asked about."""
+    S = A.ipdr_summary(case_id)
+    by = {x["msisdn"]: x for x in S["subscribers"]}
+    nums = [n for n in a.p.parties if n in by]
+    if not nums:
+        a.text = a.L(f"IPDR summary: {len(S['subscribers'])} subscriber(s), {S['sessions']:,} data session(s)"
+                     + (f" in {S['events']:,} connection records" if S["has_events"] else "") + ".",
+                     f"IPDR सारांश: {len(S['subscribers'])} उपभोक्ता, {S['sessions']:,} डेटा सेशन"
+                     + (f", {S['events']:,} कनेक्शन रिकॉर्ड" if S["has_events"] else "") + "।")
+        for r in S["requests"]:
+            if r["type"] == "PUBLIC IP":
+                a.bullet(a.L(f"IPDR of public IP {r['value']} ({r['period']}): {r['subscribers']} subscriber(s) shared this address – "
+                             f"give the exact time and source port to identify one.",
+                             f"सार्वजनिक IP {r['value']} का IPDR ({r['period']}): {r['subscribers']} उपभोक्ताओं ने यह IP साझा किया – "
+                             f"एक की पहचान के लिए सटीक समय और स्रोत पोर्ट दें।"),
+                         [a.ctx.ev(x, "ipdr") for x in db.query("SELECT * FROM ipdr WHERE file_id=? ORDER BY start_ts LIMIT 2", (r["file_id"],))])
+            else:
+                x = by.get(normalize.norm_number(r["value"])[0])
+                if x:
+                    a.bullet(a.L(f"IPDR of {r['type']} {a.ctx.label(x['msisdn'])} ({r['period']}): {x['sessions']} sessions, "
+                                 f"{A.mb(x['down'])} down / {A.mb(x['up'])} up, {x['cells']} cell(s), IMEI {', '.join(x['imeis'][:2]) or '-'}",
+                                 f"{r['type']} {a.ctx.label(x['msisdn'])} का IPDR ({r['period']}): {x['sessions']} सेशन, "
+                                 f"{A.mb(x['down'])} डाउन / {A.mb(x['up'])} अप, {x['cells']} सेल, IMEI {', '.join(x['imeis'][:2]) or '-'}"),
+                             [a.ctx.ev(y, "ipdr") for y in A.fetch_ipdr(case_id, msisdn=x["msisdn"])[:1]])
+        top = S["subscribers"][:3]
+        a.suggestions = [a.L(f"What apps did {x['msisdn']} use?", f"{x['msisdn']} ने कौन से ऐप उपयोग किए?") for x in top[:2]]
+        pub = next((r for r in S["requests"] if r["type"] == "PUBLIC IP"), None)
+        if pub:
+            a.suggestions.append(a.L(f"Who used IP {pub['value']}?", f"IP {pub['value']} का उपयोग किसने किया?"))
+        a.filters = {"kind": "ipdr"}
+        return
+    for n in nums:
+        x = by[n]
+        rows = A.fetch_ipdr(case_id, msisdn=n)
+        a.text = a.L(f"Internet (IPDR) profile of {a.ctx.label(n)}.", f"{a.ctx.label(n)} का इंटरनेट (IPDR) प्रोफ़ाइल।")
+        a.bullet(a.L(f"{x['sessions']} data sessions" + (f" ({x['events']:,} connection records)" if x["ev_rows"] else "") +
+                     f", {x['first']} → {x['last']}; data {A.mb(x['down'])} down / {A.mb(x['up'])} up",
+                     f"{x['sessions']} डेटा सेशन" + (f" ({x['events']:,} कनेक्शन रिकॉर्ड)" if x["ev_rows"] else "") +
+                     f", {x['first']} → {x['last']}; डेटा {A.mb(x['down'])} डाउन / {A.mb(x['up'])} अप"), [a.ctx.ev(rows[0], "ipdr"), a.ctx.ev(rows[-1], "ipdr")])
+        a.bullet(a.L(f"Handset IMEI: {', '.join(x['imeis']) or 'not in data'}; network {', '.join(x['rats']) or '-'}; "
+                     f"{x['ips']} public IPv4 address(es), {x['ip6s']} IPv6 /64 prefix(es)",
+                     f"हैंडसेट IMEI: {', '.join(x['imeis']) or 'डेटा में नहीं'}; नेटवर्क {', '.join(x['rats']) or '-'}; "
+                     f"{x['ips']} सार्वजनिक IPv4, {x['ip6s']} IPv6 /64"))
+        if x["imei_in_cdr"]:
+            a.bullet(a.L(f"The same IMEI appears in the CDR of {', '.join(x['imei_in_cdr'])}", f"यही IMEI इनके CDR में भी है: {', '.join(x['imei_in_cdr'])}"))
+        cells = A.ipdr_cells(case_id, n)
+        if cells["cells"]:
+            top = sorted(cells["cells"], key=lambda c: -c["records"])[:3]
+            a.bullet(a.L(f"Used data on {len(cells['cells'])} cell(s) with {cells['changes']} cell change(s); most used: " +
+                         "; ".join(f"{c['cell_id']} ({c['records']} records)" for c in top),
+                         f"{len(cells['cells'])} सेल पर डेटा उपयोग, {cells['changes']} सेल बदलाव; सबसे अधिक: " +
+                         "; ".join(f"{c['cell_id']} ({c['records']})" for c in top)))
+        apps = [u for u in A.app_usage(case_id, n) if u["service"] not in ("Unclassified", "DNS lookup")][:4]
+        for u in apps:
+            a.bullet(a.L(f"Service indicator: {u['service']} – {u['sessions']} records ({u['night']} at night)",
+                         f"सेवा संकेत: {u['service']} – {u['sessions']} रिकॉर्ड ({u['night']} रात में)"),
+                     [a.ctx.ev(r, "ipdr") for r in A.fetch_ipdr(case_id, ids=u["ids"][:2])], 2)
+        a.filters = {"kind": "ipdr", "msisdn": n}
+        a.suggestions = [a.L(f"What apps did {n} use?", f"{n} ने कौन से ऐप उपयोग किए?")]
 
 
 def h_apps(a: Answer, case_id, tnums):
@@ -837,9 +931,9 @@ def h_apps(a: Answer, case_id, tnums):
         usage = A.app_usage(case_id, t, a.p.start, a.p.end)
         for u in usage[:8]:
             evs = [a.ctx.ev(r, "ipdr") for r in A.fetch_ipdr(case_id, ids=u["ids"][:3])]
-            a.bullet(a.L(f"{u['label']} — {u['service']}: {u['sessions']} sessions ({u['night']} at night), {u['bytes'] / 1e6:.1f} MB, {u['first'][:16]} → {u['last'][:16]}",
-                         f"{u['label']} — {u['service']}: {u['sessions']} सेशन ({u['night']} रात में), {u['bytes'] / 1e6:.1f} MB, {u['first'][:16]} → {u['last'][:16]}"), evs, 3)
-            rows.append([u["label"], u["service"], u["sessions"], u["night"], round(u["bytes"] / 1e6, 1), u["first"], u["last"], ", ".join(u["dest_ips"][:3])])
+            a.bullet(a.L(f"{u['label']} — {u['service']}: {u['sessions']} connection records ({u['night']} at night){', ' + A.mb(u['bytes']) if u['bytes'] is not None else ''}, {u['first'][:16]} → {u['last'][:16]}",
+                         f"{u['label']} — {u['service']}: {u['sessions']} रिकॉर्ड ({u['night']} रात में){', ' + A.mb(u['bytes']) if u['bytes'] is not None else ''}, {u['first'][:16]} → {u['last'][:16]}"), evs, 3)
+            rows.append([u["label"], u["service"], u["sessions"], u["night"], A.mb(u["bytes"]), u["first"], u["last"], ", ".join(u["dest_ips"][:3])])
     a.text = a.L(f"App / service usage indicators from IPDR destination IPs and ports ({_window_str(a.p)}). These are indicators based on known provider IP ranges and ports, not proof of a specific app.",
                  f"IPDR गंतव्य IP और पोर्ट से ऐप/सेवा उपयोग संकेतक ({_window_str(a.p)})। ये ज्ञात IP रेंज पर आधारित संकेत हैं, किसी ऐप का प्रमाण नहीं।")
     a.table = {"columns": ["Subscriber", "Service indicator", "Sessions", "Night", "MB", "First", "Last", "Destinations"], "rows": rows}
