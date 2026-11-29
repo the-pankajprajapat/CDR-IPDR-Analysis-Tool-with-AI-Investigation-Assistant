@@ -302,3 +302,5 @@ label.field.inline { flex-direction: row; align-items: center; gap: 6px; }
 .step-pin { width: 26px; height: 26px; border-radius: 50%; background: #dc2626; color: #fff; display: grid; place-items: center; font: 700 13px/1 system-ui, sans-serif; border: 2px solid #fff; box-shadow: 0 1px 5px rgba(0,0,0,.45); }
 .step-dot { display: inline-grid; place-items: center; width: 15px; height: 15px; border-radius: 50%; background: #dc2626; color: #fff; font-size: 10px; margin-right: 5px; }
 .map-note { background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa; border-radius: 6px; padding: 5px 8px; font-size: 11.5px; max-width: 300px; }
+.detected { margin-top: 2px; }
+.detected .badge { font-size: 10.5px; padding: 1px 6px; }

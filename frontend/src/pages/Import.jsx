@@ -46,7 +46,7 @@ export default function ImportPage({ ctx }) {
             <div className="col">
               {!prev && (
                 <label className="drop">
-                  <input type="file" hidden accept=".csv,.txt,.tsv,.xlsx,.xlsm,.xls" onChange={(e) => { onManualFile(e.target.files[0]); e.target.value = '' }} />
+                  <input type="file" hidden onChange={(e) => { onManualFile(e.target.files[0]); e.target.value = '' }} />
                   {busy ? <><span className="spin" /> Reading file…</> : <><b>Choose one file</b><div className="small muted" style={{ marginTop: 6 }}>You will see every column and can choose what it contains before importing.</div></>}
                 </label>
               )}
