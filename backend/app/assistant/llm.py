@@ -25,6 +25,12 @@ INTENTS = ["top", "common", "between", "window", "number", "first_last", "summar
 
 PROMPT = """You route questions from police investigators about telecom call records (CDR/IPDR) to analysis functions.
 Return ONLY a JSON object: {{"intent": one of {intents}, "parties": [10-digit phone numbers mentioned or implied by suspect label], "start": "YYYY-MM-DD HH:MM:SS" or null, "end": same or null}}.
+Intent guidance:
+- Use "risk_rank" for questions asking which suspect/number is most or least suspicious, riskiest, safest, or requesting a ranking/comparison of suspicious indicators.
+- Use "unusual" to list unusual patterns for selected suspects, not to rank them.
+- Use "ip" for lookup/attribution of a specific IPv4/IPv6 address; use "apps" for app/service usage.
+- Never infer guilt or claim a communications pattern proves criminal activity.
+- Return only entities explicitly named or clearly identified by suspect label. Do not invent dates or phone numbers.
 Suspects: {suspects}
 Question: {q}"""
 
