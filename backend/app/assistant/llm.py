@@ -4,7 +4,7 @@ Off unless configured - in Admin -> Settings -> AI model, or with environment va
   CDR_LLM_URL    e.g. https://generativelanguage.googleapis.com/v1beta/openai/chat/completions  (Gemini)
                       https://api.openai.com/v1/chat/completions  (OpenAI)   http://127.0.0.1:11434/v1/chat/completions (Ollama)
   CDR_LLM_KEY    API key (optional for local servers)
-  CDR_LLM_MODEL  model name, e.g. gemini-4-hydrogen
+  CDR_LLM_MODEL  model name, e.g. gemini-3.8-flash
   or simply GEMINI_API_KEY (+ optional GEMINI_MODEL) to use Google Gemini.
 
 Only the investigator's question and the suspect labels/numbers are sent - never telecom records. The model only returns
@@ -34,7 +34,7 @@ Intent guidance:
 Suspects: {suspects}
 Question: {q}"""
 
-TIMEOUT = 20
+TIMEOUT = 60
 logger = logging.getLogger(__name__)
 
 
@@ -59,7 +59,21 @@ def _post(cfg: dict, messages: list[dict], extra: dict | None = None) -> str:
     req = urllib.request.Request(cfg["url"], data=json.dumps(body).encode(), headers=headers)
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
         data = json.loads(r.read())
-    return data["choices"][0]["message"]["content"] or ""
+    try:
+        message = data["choices"][0]["message"]
+    except (KeyError, IndexError, TypeError):
+        raise RuntimeError("Gemini returned an unexpected response structure") from None
+    content = message.get("content") if isinstance(message, dict) else None
+    # Some OpenAI-compatible gateways return content as text parts rather than a plain string.
+    if isinstance(content, list):
+        content = "".join(
+            part.get("text", "") if isinstance(part, dict) else str(part)
+            for part in content
+        )
+    if not isinstance(content, str) or not content.strip():
+        finish = (data.get("choices") or [{}])[0].get("finish_reason", "unknown")
+        raise RuntimeError(f"Gemini returned no text (finish reason: {finish})")
+    return content.strip()
 
 
 def chat(cfg: dict, messages: list[dict]) -> str:
